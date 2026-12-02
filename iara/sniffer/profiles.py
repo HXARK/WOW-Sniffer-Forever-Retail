@@ -93,6 +93,13 @@ PROFILES = {
                         layout=SessionLayout(0x4b74a38,0x41eb8f8),
                         handshake=HandshakeOpcodes(auth_session=0x460001, auth_continued=0x460003,
                             challenge=0x4e0000, enable=0x4e0004, ack=0x460005)),
+    71240: BuildProfile(71240, '12.1.7.71240',
+                        '706ddd955877fec3befb6e0e026503638ee3843f6995d54f537956a37b75f132',
+                        0x4e000e, 0x4e000d, 'live_71240_authenticated_sessions_20261202',
+                        live_verified=True, key_locator_verified=True, control_opcodes_verified=True,
+                        layout=SessionLayout(0x4b6dbe8,0x415d498),
+                        handshake=HandshakeOpcodes(auth_session=0x460001, auth_continued=0x460003,
+                            challenge=0x4e0000, enable=0x4e0004, ack=0x460005)),
 }
 
 

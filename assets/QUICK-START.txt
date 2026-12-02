@@ -10,5 +10,5 @@ and keep Npcap selected in the Wireshark installer.
 Change folder: choose where PKTs and recovery data are saved before opening WoW.
 Each session has its own folder under dumps. Keep captures and recovery files private.
 
-Latest validated builds: Retail 70961. Forever 71139. Windows x64, IPv4.
+Latest validated builds: Retail 71240. Forever 71139. Windows x64, IPv4.
 Parse PKTs separately with a parser that supports the captured build.
