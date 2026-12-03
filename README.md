@@ -6,7 +6,7 @@ WoW Retail and Forever packet capture for Windows. Saves PKT files automatically
 
 Windows x64, IPv4. Latest validated builds:
 
-- **Retail 12.1.7 — 71240**
+- **Retail 12.1.7 — 71263**
 - **Forever 1.60.1 — 71139**
 
 ## Use
@@ -15,9 +15,9 @@ Windows x64, IPv4. Latest validated builds:
 2. Open WoW, log in and play.
 3. Close WoW. Click **Open captures** to find the saved PKTs.
 
-On first use, select `Wow.exe` if requested. Use **Install capture support** if
-needed and keep **Npcap** selected in the Wireshark installer. Wireshark does not
-need to stay open.
+Capture requires Wireshark's `dumpcap` and Npcap. Use **Install capture support**
+if needed and keep **Npcap** selected in the installer. Wireshark does not need
+to stay open. Select `Wow.exe` if requested.
 
 Retail and Forever are detected in the same Battle.net installation folder.
 Open one game client at a time. You can leave the sniffer open between sessions.
@@ -26,8 +26,7 @@ Open one game client at a time. You can leave the sniffer open between sessions.
 
 Use **Change folder** before opening WoW to choose where files are saved.
 Each session has its own folder under `dumps`. A session can produce several PKTs.
-Retail filenames include locations when recognized; Forever filenames use the
-build and timestamp.
+Filenames include the build and timestamp, with location names when recognized.
 
 The default folder is `%LOCALAPPDATA%\HXARK\Sniffer`. Recovery data stays under
 `captures`. Keep captures and recovery files private. Nothing is uploaded.
