@@ -107,6 +107,20 @@ PROFILES = {
                         layout=SessionLayout(0x4b6dbd8,0x415d3d8),
                         handshake=HandshakeOpcodes(auth_session=0x460001, auth_continued=0x460003,
                             challenge=0x4e0000, enable=0x4e0004, ack=0x460005)),
+    71346: BuildProfile(71346, '1.60.1.71346',
+                        '02466be11632f96615bd09d4c22a9ee6c2ed890932c2dbea99000b2973b0e4a0',
+                        0x4e000e, 0x4e000d, 'live_71346_authenticated_sessions_20261210',
+                        live_verified=True, key_locator_verified=True, control_opcodes_verified=True,
+                        layout=SessionLayout(0x4b6e988,0x41e79c8),
+                        handshake=HandshakeOpcodes(auth_session=0x460001, auth_continued=0x460003,
+                            challenge=0x4e0000, enable=0x4e0004, ack=0x460005)),
+    71401: BuildProfile(71401, '12.1.7.71401',
+                        '203c8bf0e720781a63745c5ed872e132c541252b7c317eb223ed262dfce042f3',
+                        0x4e000e, 0x4e000d, 'live_71401_authenticated_sessions_20261210',
+                        live_verified=True, key_locator_verified=True, control_opcodes_verified=True,
+                        layout=SessionLayout(0x4c6fba8,0x4261f90),
+                        handshake=HandshakeOpcodes(auth_session=0x460001, auth_continued=0x460003,
+                            challenge=0x4e0000, enable=0x4e0004, ack=0x460005)),
 }
 
 
