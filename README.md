@@ -6,7 +6,7 @@ WoW Retail and Forever packet capture for Windows. Saves PKT files automatically
 
 Windows x64, IPv4. Latest validated builds:
 
-- **Retail 12.1.7 — 71401**
+- **Retail 12.1.7 — 71423**
 - **Forever 1.60.1 — 71346**
 
 ## Use
