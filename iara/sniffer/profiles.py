@@ -128,6 +128,13 @@ PROFILES = {
                         layout=SessionLayout(0x4d0abf8,0x42fa6e8),
                         handshake=HandshakeOpcodes(auth_session=0x460001, auth_continued=0x460003,
                             challenge=0x4e0000, enable=0x4e0004, ack=0x460005)),
+    71427: BuildProfile(71427, '1.60.1.71427',
+                        '29f3c0aacbafc8e7d80d22776c59b21b46fb843cf17f84d7f563c613ad70e351',
+                        0x4e000e, 0x4e000d, 'live_71427_authenticated_sessions_20261217',
+                        live_verified=True, key_locator_verified=True, control_opcodes_verified=True,
+                        layout=SessionLayout(0x4b749e8,0x41ebb08),
+                        handshake=HandshakeOpcodes(auth_session=0x460001, auth_continued=0x460003,
+                            challenge=0x4e0000, enable=0x4e0004, ack=0x460005)),
 }
 
 
