@@ -11,8 +11,13 @@ def _integer(value, low, high):
     return type(value) is int and low <= value <= high
 
 
+# Large login frames can exceed 1 MiB. Keep a finite bound and use the same
+# default in both handshake inspection and normal stream decoding.
+MAX_WORLD_BODY = 4 * 1024 * 1024
+
+
 class WorldFramer:
-    def __init__(self, direction, max_body=1048576):
+    def __init__(self, direction, max_body=MAX_WORLD_BODY):
         if type(direction) is not str or direction not in ('client', 'server'):
             raise ValueError('direction')
         if not _integer(max_body, 4, 16777216):
