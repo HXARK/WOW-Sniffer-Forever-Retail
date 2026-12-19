@@ -3,13 +3,13 @@
 The boundary counts complete world frames after the greeting, starting at zero.
 """
 from .crypto import PacketDecryptor
-from .world import WorldFramer, BodyDecoder
+from .world import WorldFramer, BodyDecoder, MAX_WORLD_BODY
 from .profiles import BuildProfile
 
 
 class DirectionDecoder:
     def __init__(self, profile, direction, *, encrypted_from, key=None,
-                 max_body=1048576, max_expanded=4194304,
+                 max_body=MAX_WORLD_BODY, max_expanded=4 * MAX_WORLD_BODY,
                  max_batch_bytes=16777216, max_batch_messages=16384):
         if not isinstance(profile, BuildProfile):
             raise ValueError('invalid_profile')
