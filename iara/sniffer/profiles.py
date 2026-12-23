@@ -22,6 +22,8 @@ class HandshakeOpcodes:
     challenge: int = 0x4c0000
     enable: int = 0x4c0004
     ack: int = 0x440005
+    # Optional empty client frame sent between the login message and the ack.
+    after_auth: int | None = None
 
 
 @dataclass(frozen=True)

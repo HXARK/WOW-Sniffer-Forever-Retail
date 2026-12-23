@@ -36,13 +36,21 @@ def client_challenge(body, *, opcodes=HandshakeOpcodes()):
     raise ValueError('unsupported_authentication_layout')
 
 
+def _client_frames_needed(client, opcodes):
+    """Login and ack, plus the profile's optional empty frame when it follows the login."""
+    if (opcodes.after_auth is not None and len(client) >= 2
+            and client[1][1] == struct.pack('<I', opcodes.after_auth)):
+        return 3
+    return 2
+
+
 def validate_initial_frames(client, server, session, *, opcodes=HandshakeOpcodes()):
-    if len(client)!=2 or len(server)!=2:
+    if len(client)!=_client_frames_needed(client,opcodes) or len(server)!=2:
         raise ValueError('handshake_incomplete')
     for tag,body in list(client)+list(server):
         if tag!=bytes(12) or type(body) is not bytes or len(body)<4:
             raise ValueError('unexpected_handshake_frame')
-    c,a=client[0][1],client[1][1]
+    c,a=client[0][1],client[-1][1]
     s,e=server[0][1],server[1][1]
     challenge = client_challenge(c, opcodes=opcodes)
     if len(s)!=69 or struct.unpack_from('<I',s)[0]!=opcodes.challenge:
@@ -58,6 +66,7 @@ def inspect_handshake(source, *, client, server, session, opcodes=HandshakeOpcod
     client,server=tuple(client),tuple(server)
     streams={};starts={};frames={d:[] for d in ('client','server')}
     framers={d:WorldFramer(d) for d in frames}
+    limit={'client':2 if opcodes.after_auth is None else 3,'server':2}
     for packet in iter_tcp(source,max_packets=50000,max_bytes=32*1024*1024):
         pair=((packet.source,packet.source_port),(packet.destination,packet.destination_port))
         if pair==(client,server):direction='client'
@@ -70,10 +79,11 @@ def inspect_handshake(source, *, client, server, session, opcodes=HandshakeOpcod
             if direction not in starts:
                 starts[direction]=start;streams[direction]=TCPStream(start)
         if direction not in streams:raise ValueError('missing_tcp_handshake')
-        if len(frames[direction])<2 and packet.payload:
+        if len(frames[direction])<limit[direction] and packet.payload:
             data=streams[direction].feed((packet.sequence+bool(packet.flags&2))%2**32,packet.payload)
-            frames[direction].extend(framers[direction].feed(data)[:2-len(frames[direction])])
-        if all(len(x)==2 for x in frames.values()):
-            key=validate_initial_frames(frames['client'],frames['server'],session,opcodes=opcodes)
-            return key, {'client':2,'server':2}
+            frames[direction].extend(framers[direction].feed(data)[:limit[direction]-len(frames[direction])])
+        needed=_client_frames_needed(frames['client'],opcodes)
+        if len(frames['server'])==2 and len(frames['client'])>=needed:
+            key=validate_initial_frames(frames['client'][:needed],frames['server'],session,opcodes=opcodes)
+            return key, {'client':needed,'server':2}
     raise ValueError('handshake_incomplete')
