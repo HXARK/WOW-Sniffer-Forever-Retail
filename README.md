@@ -44,6 +44,8 @@ The sniffer does not include a parser.
 ## Updates and limits
 
 New WoW builds need validation. Download the updated EXE when support is added.
+The app checks GitHub for a newer release and shows a **Download** button when one
+is available. It does not update itself or send capture data.
 
 Capture limits: 12 hours, 1 GiB input, 1 million candidate packets, 8 interfaces,
 32 flows per interface and 32 session-key snapshots. The app warns near these

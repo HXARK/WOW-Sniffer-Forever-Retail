@@ -5,6 +5,7 @@ import queue
 import threading
 import tkinter as tk
 from tkinter import ttk,filedialog
+import webbrowser
 from .updates import apply,fetch,default_store,safe_store
 from .trust import PUBLIC_KEY,CATALOG_URL,APP_VERSION
 from .location import load as load_location, save as save_location, candidates
@@ -13,6 +14,11 @@ from . import storage
 from .capture_files import capture_destination
 from .capture_library import migrate_legacy
 from .prerequisites import inspect_support, download_installer, launch_installer, setup_failure
+from .releases import check as check_release, DOWNLOAD_PAGE
+
+UNSUPPORTED='This WoW build needs a compatibility update.'
+UNSUPPORTED_UPDATE='This WoW build needs a newer sniffer. Click Download to get it.'
+RELEASE_CHECK_MS=6*60*60*1000
 
 
 def start(*,smoke_test=False):
@@ -25,7 +31,7 @@ def start(*,smoke_test=False):
     try:storage_root=storage.load(folder)
     except (OSError,ValueError,TypeError):storage_root=folder;storage_problem=True
     captures=storage_root/'captures';dumps=storage_root/'dumps'
-    pending_root=None;phase='starting'
+    pending_root=None;phase='starting';update_version=None
     events=queue.Queue();stop=threading.Event();running=False;closing=False;setting_up=False
     wow=load_location(folder) or Path(r'C:\Program Files (x86)\World of Warcraft\_retail_\Wow.exe')
     status=tk.StringVar(value='Starting…')
@@ -37,6 +43,14 @@ def start(*,smoke_test=False):
     ttk.Label(heading,image=root._brand_mark).pack(side='left',padx=(0,11))
     ttk.Label(heading,text='HXARK',font=(family,18,'bold')).pack(side='left')
     ttk.Label(heading,text=' / Sniffer',style='Muted.TLabel',font=(family,12)).pack(side='left',padx=(3,0))
+    update_text=tk.StringVar(value='')
+    update_bar=ttk.Frame(panel)
+    ttk.Label(update_bar,textvariable=update_text,font=(family,10,'bold')).pack(side='left')
+    def open_download():
+        try:opened=webbrowser.open(DOWNLOAD_PAGE)
+        except (OSError,webbrowser.Error):opened=False
+        if not opened:result_text.set('Download it from '+DOWNLOAD_PAGE)
+    ttk.Button(update_bar,text='Download',style='Primary.TButton',command=open_download).pack(side='right')
     card=ttk.Frame(panel,style='Card.TFrame',padding=20);card.pack(fill='both',expand=True,pady=(24,20))
     ttk.Label(card,text='LOCAL CAPTURE',style='CardMuted.TLabel',font=(family,9,'bold')).pack(anchor='w')
     state_label=ttk.Label(card,textvariable=status,style='Card.TLabel',font=(family,19,'bold'),wraplength=440)
@@ -92,7 +106,7 @@ def start(*,smoke_test=False):
                 supervise(clients,captures,stop,events.put,dumps=dumps)
             except Exception as exc:
                 messages={
-                    'unsupported_build':'This WoW build needs a compatibility update.',
+                    'unsupported_build':UNSUPPORTED,
                     'update_in_progress':'Another sniffer is already running.',
                     'insufficient_capture_disk':'Not enough free space for a capture.',
                     'capture_adapter_unavailable':'No capture interface available. Check Wireshark/Npcap.',
@@ -170,11 +184,25 @@ def start(*,smoke_test=False):
             status.set('Changing capture folder…');detail.set('Finishing the idle capture.')
         else:apply_folder(Path(value))
     folder_button.configure(command=choose_folder)
+    def look_for_release():
+        def work():
+            try:version=check_release(APP_VERSION)
+            except Exception:return  # Offline use continues unchanged.
+            if version:events.put({'state':'release_available','version':version})
+        threading.Thread(target=work,daemon=True).start()
+        root.after(RELEASE_CHECK_MS,look_for_release)
     def poll():
-        nonlocal running,setting_up,pending_root,phase
+        nonlocal running,setting_up,pending_root,phase,update_version
         try:
             while True:
                 event=events.get_nowait();state=event['state']
+                if state=='release_available':
+                    # Independent of the capture state and of a pending folder change.
+                    update_version=event['version']
+                    update_text.set('New version available: '+update_version)
+                    update_bar.pack(fill='x',pady=(18,0),before=card)
+                    if detail.get()==UNSUPPORTED:detail.set(UNSUPPORTED_UPDATE)
+                    continue
                 if pending_root is not None and state!='finished':continue
                 phase=state
                 if state=='support_checked':
@@ -219,7 +247,8 @@ def start(*,smoke_test=False):
                         value=pending_root;pending_root=None;apply_folder(value)
                 elif state=='error':
                     state_label.configure(foreground=theme.DANGER)
-                    status.set('Needs attention');detail.set(event['message'])
+                    status.set('Needs attention')
+                    detail.set(UNSUPPORTED_UPDATE if update_version and event['message']==UNSUPPORTED else event['message'])
                 elif state=='saved':
                     state_label.configure(foreground=theme.TEXT)
                     count=event['files'];result_text.set('Last session: '+str(count)+' PKT '+('file' if count==1 else 'files')+' saved.')
@@ -242,7 +271,7 @@ def start(*,smoke_test=False):
                     elif 'truncated_ipv4' in event.get('errors', []):
                         detail.set('Network capture returned an incomplete packet. Files and diagnostics are kept.')
                     elif 'unsupported_build' in event.get('errors', []):
-                        detail.set('This WoW build needs a compatibility update.')
+                        detail.set(UNSUPPORTED_UPDATE if update_version else UNSUPPORTED)
                     elif 'multiple_wow_clients' in event.get('errors', []):
                         detail.set('Open only one WoW client at a time, then restart the sniffer.')
                 elif state=='warning':
@@ -278,4 +307,4 @@ def start(*,smoke_test=False):
         closing=True;stop.set()
         if running or setting_up:status.set('Finishing…');return
         root.destroy()
-    root.protocol('WM_DELETE_WINDOW',close);poll();check_support();root.mainloop()
+    root.protocol('WM_DELETE_WINDOW',close);poll();check_support();look_for_release();root.mainloop()
