@@ -22,12 +22,13 @@ def _endpoint(value):
 
 def replay(source, destination, *, profile, client, server, keys, encrypted_from,
            max_packets=MAX_PACKETS, max_bytes=MAX_BYTES, validate_output=None, process_exited=False,
-           metadata=None, connection_index=0, interrupted=False):
+           metadata=None, connection_index=0, interrupted=False,
+           progress=None):
     """Export authenticated messages from one captured connection.
 
     interrupted accepts a capture that was cut off or has a gap: each direction
     keeps the authenticated messages before that point and the receipt never
-    claims complete transport.
+    claims complete transport. progress receives the number of capture bytes read.
     """
     from .capture_metadata import validate_metadata
     metadata = validate_metadata(metadata) if metadata is not None else None
@@ -45,7 +46,8 @@ def replay(source, destination, *, profile, client, server, keys, encrypted_from
             # A sniffer that was closed abruptly leaves an unfinished last record.
             if not interrupted or str(exc) not in ('truncated_pcap','truncated_or_invalid_record'):raise
     try:
-        for packet in packets():
+        for count,packet in enumerate(packets(),1):
+            if progress is not None and not count%2048:progress(source.tell())
             pair=((packet.source,packet.source_port),(packet.destination,packet.destination_port))
             if pair==(client,server):direction='client'
             elif pair==(server,client):direction='server'

@@ -27,7 +27,7 @@ def _identity(stat):
 
 
 def decode(source,destination,protected,flows,flow_index,*,process_exited=False,max_bytes=32*1024*1024,max_packets=50000,
-           metadata=None,connection_index=None,interrupted=False):
+           metadata=None,connection_index=None,interrupted=False,progress=None):
     if type(max_bytes) is not int or not 1024<=max_bytes<=1024**3:raise ValueError('input_limit')
     if type(max_packets) is not int or not 1<=max_packets<=10000000:raise ValueError('input_limit')
     secret=json.loads(unprotect(_bounded_read(protected,65536)))
@@ -60,7 +60,7 @@ def decode(source,destination,protected,flows,flow_index,*,process_exited=False,
                       keys={'client':key,'server':key},encrypted_from=boundaries,validate_output=validate,
                       max_packets=max_packets,max_bytes=max_bytes,process_exited=process_exited,metadata=metadata,
                       connection_index=flow_index if connection_index is None else connection_index,
-                      interrupted=interrupted)
+                      interrupted=interrupted,progress=progress)
     with destination.open('rb') as f:pkt_hash=hashlib.file_digest(f,'sha256').hexdigest()
     result.update({'independent_container_check':independent,'handshake_validated':True,
                    'key_source':'Windows_DPAPI_session','contains_private_game_data':True,

@@ -117,7 +117,7 @@ def start(*,smoke_test=False):
         notice_text.set(text)
         if text:notice_label.pack(anchor='w',pady=(12,0))
         else:notice_label.pack_forget()
-    tcp_state=None;tcp_text=tk.StringVar(value='')
+    tcp_state=None;tcp_ready=False;tcp_text=tk.StringVar(value='')
     tcp_bar=ttk.Frame(card,style='CardRow.TFrame')
     tcp_button=ttk.Button(tcp_bar,text='Turn on TCP',style='CardSmall.TButton')
     tcp_button.pack(side='right',padx=(12,0))
@@ -130,16 +130,21 @@ def start(*,smoke_test=False):
         else:tcp_bar.pack_forget()
         if state in ('offer','failed'):tcp_button.pack(side='right',padx=(12,0))
         else:tcp_button.pack_forget()
+        # During a session this would ask the user to open a game that is already open.
+        if state=='done' and phase in ('awaiting_traffic','recording','saving'):tcp_bar.pack_forget()
     def offer_tcp():
         """Show the button only when the settings of an installed Forever client lack TCP."""
         if tcp_state in ('pending','failed'):return
         if forever_without_tcp(candidates(wow)):show_tcp('offer')
         elif tcp_state=='offer':show_tcp(None)
     def confirm_tcp(event):
-        """Report success only after a session that really contains the world connection."""
+        """Report success only after a session that really contains the world connection.
+
+        A session that was already open when the setting changed proves nothing.
+        """
         if tcp_state not in ('done','unconfirmed') or not event.get('forever'):return
         if event.get('world_recorded'):show_tcp('confirmed')
-        elif 'ordered_connection_not_captured' in event.get('errors',[]):
+        elif tcp_ready and 'ordered_connection_not_captured' in event.get('errors',[]):
             show_tcp('offer' if forever_without_tcp(candidates(wow)) else 'unconfirmed')
     def turn_on_tcp():
         if tcp_state=='pending':return
@@ -293,7 +298,7 @@ def start(*,smoke_test=False):
         threading.Thread(target=work,daemon=True).start()
         root.after(RELEASE_CHECK_MS,look_for_release)
     def poll():
-        nonlocal running,setting_up,pending_root,phase,update_version
+        nonlocal running,setting_up,pending_root,phase,update_version,tcp_ready
         try:
             while True:
                 event=events.get_nowait();state=event['state']
@@ -305,7 +310,7 @@ def start(*,smoke_test=False):
                     if detail.get()==UNSUPPORTED:detail.set(UNSUPPORTED_UPDATE)
                     continue
                 if state=='tcp_changed':
-                    show_tcp(event['result']);continue
+                    tcp_ready=phase=='waiting';show_tcp(event['result']);continue
                 if pending_root is not None and state!='finished':continue
                 phase=state
                 if state=='support_checked':
@@ -375,14 +380,19 @@ def start(*,smoke_test=False):
                 else:
                     state_label.configure(foreground=theme.TEXT)
                     if state in ('arming','network_wait'):show_notice('')
-                    if state=='waiting':offer_tcp()
-                    elif state=='recording' and tcp_state=='confirmed':show_tcp(None)
+                    if state=='waiting':
+                        offer_tcp()
+                        if tcp_state=='done':tcp_ready=True
+                    if tcp_state=='done':show_tcp('done')
+                    if state=='recording' and tcp_state=='confirmed':show_tcp(None)
                     labels={'recovering':'Recovering an interrupted session…','unsupported':'This WoW build is not supported yet',
                             'arming':'Preparing network capture…','waiting':'Ready · waiting for WoW',
                             'awaiting_traffic':'WoW detected · waiting for game packets',
                             'network_wait':'Waiting for network…',
                             'recording':'Recording WoW','saving':'Saving PKT…'}
-                    status.set(labels.get(state,state))
+                    text=labels.get(state,state)
+                    if type(event.get('percent')) is int:text+=' '+str(event['percent'])+'%'
+                    status.set(text)
                     details={'recovering':'Saving packets from a session that was cut short.',
                              'unsupported':'This session is not recorded. Close WoW to continue.',
                              'arming':'Finding your game connection.',

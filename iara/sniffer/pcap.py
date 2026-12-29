@@ -3,7 +3,8 @@
 Rejects truncation and IP fragmentation. Checksums are not validated because
 offloaded captures may leave them incomplete. IPv6 and PCAPNG are unsupported.
 """
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
+from functools import lru_cache
 import ipaddress
 import struct
 
@@ -47,7 +48,12 @@ def packet_lengths(packet, link_type):
     return details
 
 
-def decode_tcp(packet, link_type, endian='<'):
+@lru_cache(maxsize=1024)
+def _address(value):
+    return str(ipaddress.IPv4Address(value))
+
+
+def decode_tcp(packet, link_type, endian='<', *, timestamp_ns=0):
     if type(packet) is not bytes:
         raise ValueError('invalid_packet')
     if link_type == 0:  # DLT_NULL, host byte order, AF_INET.
@@ -95,9 +101,8 @@ def decode_tcp(packet, link_type, endian='<'):
     if header < 20 or header > len(tcp):
         raise ValueError('truncated_tcp')
     source_port, destination_port, sequence = struct.unpack('!HHI', tcp[:8])
-    return TCPSegment(str(ipaddress.IPv4Address(ip[12:16])),
-                      str(ipaddress.IPv4Address(ip[16:20])),
-                      source_port, destination_port, sequence, tcp[13], tcp[header:])
+    return TCPSegment(_address(ip[12:16]), _address(ip[16:20]),
+                      source_port, destination_port, sequence, tcp[13], tcp[header:], timestamp_ns)
 
 
 def _read(stream, size, eof=False):
@@ -149,5 +154,4 @@ def iter_tcp(stream, *, max_packets=10000, max_bytes=64*1024*1024):
         if total > max_bytes:
             raise ValueError('byte_limit')
         count += 1
-        yield replace(decode_tcp(_read(stream, captured), link_type, endian),
-                      timestamp_ns=seconds*1000000000+fraction*(1 if nano else 1000))
+        yield decode_tcp(_read(stream, captured), link_type, endian, timestamp_ns=seconds*1000000000+fraction*(1 if nano else 1000))

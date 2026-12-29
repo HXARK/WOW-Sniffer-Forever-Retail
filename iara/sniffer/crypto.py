@@ -3,6 +3,8 @@
 Nonce: little-endian u64 counter followed by CLNT or SRVR.
 The caller supplies the encryption boundary; tag contents do not identify it.
 """
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 
 class PacketDecryptor:
@@ -41,8 +43,6 @@ class PacketDecryptor:
                 self._fail('encryption_key_required')
             result = body
         else:
-            from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-            from cryptography.exceptions import InvalidTag
             nonce = self.counter.to_bytes(8, 'little') + (b'CLNT' if self.direction == 'client' else b'SRVR')
             decryptor = Cipher(algorithms.AES(self._key), modes.GCM(nonce, tag, min_tag_length=12)).decryptor()
             try:

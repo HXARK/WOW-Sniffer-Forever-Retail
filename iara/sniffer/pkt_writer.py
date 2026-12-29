@@ -61,7 +61,7 @@ class PKTWriter:
         self.partial=self.destination.with_name(self.destination.name+'.partial')
         if self.destination.exists() or self.destination.is_symlink():
             raise FileExistsError(self.destination)
-        self.stream=self.partial.open('xb',buffering=0)
+        self.stream=self.partial.open('xb',buffering=1024*1024)
         self.max_bytes=max_bytes;self.bytes=0;self.records=0;self.failed=False;self.committed=False
         try:self._write(first)
         except BaseException:self.stream.close();raise

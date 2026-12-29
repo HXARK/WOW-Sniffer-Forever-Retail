@@ -187,8 +187,20 @@ class SessionArchive:
         self.last_error = None
 
 
+def _progress(folders, notify):
+    """Report whole percentages of the captured bytes, never going back on a retry."""
+    total = max(1, sum(p.stat().st_size for folder in folders for p in Path(folder).glob('world-*.pcap')))
+    shown = [None]
+    def report(done):
+        percent = min(99, int(100*done/total))
+        if shown[0] is None or percent > shown[0]:
+            shown[0] = percent
+            notify(percent)
+    return report
+
+
 def export_captures(output, adapter_outputs, secrets, *, process_exited, dumps=None, metadata=None,
-                    interrupted=False):
+                    interrupted=False, progress=None):
     """Try session snapshots and export validated PKT candidates.
 
     A connection with missing data keeps the messages before the gap and is
@@ -196,6 +208,8 @@ def export_captures(output, adapter_outputs, secrets, *, process_exited, dumps=N
     """
     from scripts.sniffer_decode_session import decode
     results = []
+    done = 0
+    report = _progress(adapter_outputs, progress) if progress is not None else None
     context_path = output / 'private-metadata.json'
     if metadata is not None:
         from .capture_metadata import validate_metadata
@@ -223,13 +237,19 @@ def export_captures(output, adapter_outputs, secrets, *, process_exited, dumps=N
             # Accept a gap only after every snapshot failed to decode the whole connection.
             attempts = [(partial, attempt, secret) for partial in ((True,) if interrupted else (False, True))
                         for attempt, secret in enumerate(secrets)]
+            try:
+                size = (source_dir / flow['file']).stat().st_size
+            except OSError:
+                size = 0
+            # Checking and copying the finished PKT takes the last part.
+            options = {} if report is None else {'progress': lambda read, start=done: report(start+read*.85)}
             for partial, attempt, secret in attempts:
                 temporary = candidates / f'{number:03d}-{attempt:02d}.pkt'
                 try:
                     receipt = decode(source_dir / flow['file'], temporary, secret, flows_path, index,
                                      process_exited=process_exited and not partial, max_bytes=MAX_BYTES, max_packets=MAX_PACKETS,
                                      metadata=metadata, connection_index=number,
-                                     interrupted=partial)
+                                     interrupted=partial, **options)
                 except (ValueError, OSError, TypeError, KeyError, IndexError) as exc:
                     try:
                         temporary.with_name(temporary.name+'.partial').unlink(missing_ok=True)
@@ -261,6 +281,9 @@ def export_captures(output, adapter_outputs, secrets, *, process_exited, dumps=N
                     record['recovered'] = True
                 break
             results.append(record)
+            done += size
+            if report is not None:
+                report(done)
     return results
 
 
@@ -286,7 +309,8 @@ def recover_sessions(captures, dumps, notify=lambda value: None):
                 key = json.loads(unprotect(secrets[0].read_bytes()))
                 shutil.rmtree(output/'private-candidates', ignore_errors=True)
                 results = export_captures(output, folders, secrets, process_exited=False,
-                                          dumps=Path(dumps)/output.name, interrupted=True)
+                                          dumps=Path(dumps)/output.name, interrupted=True,
+                                          progress=lambda percent: notify({'state': 'recovering', 'percent': percent}))
             except (OSError, ValueError, KeyError, TypeError):
                 continue
             result = {'build': key['build'], 'reason': 'sniffer_terminated', 'captures': results,
@@ -555,6 +579,7 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
             if context is not None:options['metadata'] = context
             # Every early end still leaves valid packets before the cut.
             if reason != 'process_exited':options['interrupted'] = True
+            if owner.pid is not None:options['progress'] = lambda percent: emit('saving', percent=percent)
             results = export(output, folders, secrets, process_exited=reason == 'process_exited', **options)
         except Exception:
             errors.append({'code':'export_failed'})
