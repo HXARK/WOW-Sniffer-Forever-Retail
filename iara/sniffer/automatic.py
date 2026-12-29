@@ -26,6 +26,8 @@ MAX_SECONDS = 12 * 60 * 60
 MAX_BYTES = 1024**3
 MAX_PACKETS = 1000000
 MAX_ADAPTERS = 8
+# Saving writes a working PKT and its published copy, each often twice the input.
+EXPORT_RESERVE = 4
 
 
 class ProcessOwner:
@@ -374,6 +376,7 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
                     armed_count = len(ready)
                     failed = bool(errors)
                     captured = sum(v.get('persisted_packets', 0) for v in progress.values())
+                    reserve = EXPORT_RESERVE * sum(v.get('input_bytes', 0) for v in progress.values())
                     near_limit = any(
                         v.get('input_bytes', 0) >= MAX_BYTES//len(adapters)*.8 or
                         v.get('candidate_packets', 0) >= MAX_PACKETS//len(adapters)*.8 or
@@ -415,8 +418,8 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
                 if now-started > 12 and armed_count != len(adapters):
                     raise ValueError('capture_not_ready')
                 free = shutil.disk_usage(output).free
-                if free < 512*1024**2:warn('capture_disk_low')
-                if free < 256*1024**2:
+                if free < 512*1024**2 + reserve:warn('capture_disk_low')
+                if free < 256*1024**2 + reserve:
                     raise ValueError('insufficient_capture_disk')
                 stop.wait(.05)
         except Exception as exc:
@@ -445,8 +448,9 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
         try:
             options = {'dumps': session_dumps} if session_dumps is not None else {}
             if context is not None:options['metadata'] = context
-            # A lost recording adapter still leaves valid packets before the cut.
-            if reason == 'adapter_error' and all(e['code'] == 'capture_adapter_detached' for e in errors):
+            # A lost adapter or low disk space still leaves valid packets before the cut.
+            if reason in ('adapter_error', 'supervisor_error') and all(
+                    e['code'] in ('capture_adapter_detached', 'insufficient_capture_disk') for e in errors):
                 options['interrupted'] = True
             results = export(output, folders, secrets, process_exited=reason == 'process_exited', **options)
         except Exception:

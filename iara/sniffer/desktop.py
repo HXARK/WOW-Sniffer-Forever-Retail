@@ -263,7 +263,8 @@ def start(*,smoke_test=False):
                     if event.get('reason') in limits or any(code in limits for code in event.get('errors', [])):
                         detail.set('Capture limit reached. Close WoW before starting another capture.')
                     elif 'insufficient_capture_disk' in event.get('errors', []):
-                        detail.set('Capture stopped because disk space ran low. Saved files are kept.')
+                        detail.set('Capture stopped because disk space ran low. '+
+                                   ('Your PKT is saved up to that moment.' if event['files'] else 'Free some space before trying again.'))
                     elif 'capture_packet_loss' in event.get('errors', []):
                         detail.set('The capture driver reported dropped packets. Saved files are kept.')
                     elif 'unsupported_game_connection' in event.get('errors', []):

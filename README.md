@@ -34,8 +34,8 @@ The default folder is `%LOCALAPPDATA%\HXARK\Sniffer`. Recovery data stays under
 PKTs include timestamps, UTC offset, game locale and connection identifiers.
 The adjacent `.pkt.capture.json` records the checksum, counts and capture status.
 Interrupted captures and reported packet loss are flagged in the app.
-If the network adapter in use disconnects, the PKT is saved up to that moment and
-marked incomplete. Losing an unused adapter does not stop the recording.
+If the network adapter in use disconnects or disk space runs low, the PKT is saved
+up to that moment and marked incomplete. Losing an unused adapter does not stop the recording.
 
 ## Parsing
 

@@ -24,8 +24,9 @@ def replay(source, destination, *, profile, client, server, keys, encrypted_from
            metadata=None, connection_index=0, interrupted=False):
     """Export authenticated messages from one captured connection.
 
-    interrupted accepts a capture cut off by a lost adapter: each direction keeps
-    the messages before the cut and the receipt never claims complete transport.
+    interrupted accepts a capture cut off by a lost adapter or low disk space: each
+    direction keeps the messages before the cut and the receipt never claims
+    complete transport.
     """
     from .capture_metadata import validate_metadata
     metadata = validate_metadata(metadata) if metadata is not None else None
