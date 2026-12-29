@@ -3,7 +3,6 @@ from datetime import datetime
 import os
 from pathlib import Path
 import re
-import shutil
 import tempfile
 import time
 
@@ -57,6 +56,19 @@ def forever_without_tcp(clients):
                  if Path(wow).parent.name.lower() == '_forever_' and prefers_tcp(wow) is False), None)
 
 
+def _write_new(target, data):
+    """Replace a file in one step so that a failure leaves the previous one."""
+    fd, name = tempfile.mkstemp(prefix='Config-', suffix='.tmp', dir=target.parent)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(name, target)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
 def enable_tcp(wow):
     """Set userTCPSelection to 1 in Config.wtf, only after the user asks for it.
 
@@ -78,19 +90,17 @@ def enable_tcp(wow):
     else:
         newline = b'\r\n' if b'\r\n' in raw or b'\n' not in raw else b'\n'
         changed = raw + (b'' if raw.endswith(b'\n') else newline) + line + newline
-    shutil.copyfile(config, config.with_name('Config.wtf.hxark-backup'))
-    fd, name = tempfile.mkstemp(prefix='Config-', suffix='.tmp', dir=config.parent)
-    try:
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(changed)
-            stream.flush()
-            os.fsync(stream.fileno())
-        if config.read_bytes() != raw:
-            raise ValueError('game_config_changed')
-        os.replace(name, config)
-    finally:
-        Path(name).unlink(missing_ok=True)
-    if prefers_tcp(wow) is not True:
+    if changed == raw:
+        return  # Already set: a second call must not replace the good copy.
+    # The copy is complete and checked before the game file changes.
+    backup = config.with_name('Config.wtf.hxark-backup')
+    _write_new(backup, raw)
+    if backup.read_bytes() != raw:
+        raise ValueError('game_config_backup_failed')
+    if config.read_bytes() != raw:
+        raise ValueError('game_config_changed')
+    _write_new(config, changed)
+    if config.read_bytes() != changed:
         raise ValueError('game_config_not_saved')
 
 

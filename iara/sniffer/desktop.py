@@ -142,6 +142,7 @@ def start(*,smoke_test=False):
         elif 'ordered_connection_not_captured' in event.get('errors',[]):
             show_tcp('offer' if forever_without_tcp(candidates(wow)) else 'unconfirmed')
     def turn_on_tcp():
+        if tcp_state=='pending':return
         target=forever_without_tcp(candidates(wow))
         if target is None:show_tcp(None);return
         show_tcp('pending')
