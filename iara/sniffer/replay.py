@@ -3,6 +3,7 @@
 Requires SYN/FIN, encryption boundaries and local keys. Missing data aborts
 decoding and leaves the output unfinalized.
 """
+from .limits import MAX_BYTES, MAX_PACKETS, MAX_PKT_BYTES
 from .pcap import iter_tcp
 from .tcp import TCPStream
 from .decoder import DirectionDecoder
@@ -20,13 +21,13 @@ def _endpoint(value):
 
 
 def replay(source, destination, *, profile, client, server, keys, encrypted_from,
-           max_packets=1000000, max_bytes=1024**3, validate_output=None, process_exited=False,
+           max_packets=MAX_PACKETS, max_bytes=MAX_BYTES, validate_output=None, process_exited=False,
            metadata=None, connection_index=0, interrupted=False):
     """Export authenticated messages from one captured connection.
 
-    interrupted accepts a capture cut off by a lost adapter or low disk space: each
-    direction keeps the messages before the cut and the receipt never claims
-    complete transport.
+    interrupted accepts a capture that was cut off or has a gap: each direction
+    keeps the authenticated messages before that point and the receipt never
+    claims complete transport.
     """
     from .capture_metadata import validate_metadata
     metadata = validate_metadata(metadata) if metadata is not None else None
@@ -36,10 +37,15 @@ def replay(source, destination, *, profile, client, server, keys, encrypted_from
     if client==server:raise ValueError('invalid_endpoints')
     codecs={d:DirectionDecoder(profile,d,encrypted_from=encrypted_from[d],key=keys[d])
             for d in ('client','server')}
-    streams={};starts={};ends={};writer=None;started=None;selected=0;reset_seen=False
+    streams={};starts={};ends={};broken=set();undecoded=0;writer=None;started=None;selected=0;reset_seen=False
     ordered=continued=0
+    def packets():
+        try:yield from iter_tcp(source,max_packets=max_packets,max_bytes=max_bytes)
+        except ValueError as exc:
+            # A sniffer that was closed abruptly leaves an unfinished last record.
+            if not interrupted or str(exc) not in ('truncated_pcap','truncated_or_invalid_record'):raise
     try:
-        for packet in iter_tcp(source,max_packets=max_packets,max_bytes=max_bytes):
+        for packet in packets():
             pair=((packet.source,packet.source_port),(packet.destination,packet.destination_port))
             if pair==(client,server):direction='client'
             elif pair==(server,client):direction='server'
@@ -48,7 +54,7 @@ def replay(source, destination, *, profile, client, server, keys, encrypted_from
             if started is None:
                 started=packet.timestamp_ns
                 options = {'locale': metadata['locale'], 'utc_offset_seconds': metadata['utc_offset_seconds']} if metadata else {}
-                writer=PKTWriter(destination,build=profile.build,start_unix=started//10**9,start_ticks=0,**options)
+                writer=PKTWriter(destination,build=profile.build,start_unix=started//10**9,start_ticks=0,max_bytes=MAX_PKT_BYTES,**options)
             # PKT start_unix is whole seconds. Preserve the fractional second
             # in each record, including when comparing separate connections.
             ticks=packet.timestamp_ns//10**6-(started//10**9)*1000
@@ -65,9 +71,16 @@ def replay(source, destination, *, profile, client, server, keys, encrypted_from
                     starts[direction]=sequence;streams[direction]=TCPStream(sequence)
             if direction not in streams:raise ValueError('missing_tcp_handshake')
             sequence=(packet.sequence+bool(packet.flags & 2))%(2**32)
-            if packet.payload:
-                contiguous=streams[direction].feed(sequence,packet.payload)
-                for opcode,payload in codecs[direction].feed(contiguous):
+            if packet.payload and direction in broken:
+                undecoded+=len(packet.payload)
+            elif packet.payload:
+                try:messages=codecs[direction].feed(streams[direction].feed(sequence,packet.payload))
+                except ValueError as exc:
+                    # A direction that never authenticated has the wrong key, not a gap.
+                    if (not interrupted or str(exc)=='authentication_failed' and
+                            codecs[direction].frames<=encrypted_from[direction]):raise
+                    broken.add(direction);undecoded+=len(packet.payload);messages=()
+                for opcode,payload in messages:
                     options = {'timestamp_ns': packet.timestamp_ns} if metadata else {}
                     writer.append(direction,connection_index,ticks,opcode,payload,**options)
                     ordered+=direction=='server' and opcode==profile.handshake.connect_to
@@ -77,10 +90,9 @@ def replay(source, destination, *, profile, client, server, keys, encrypted_from
                 if direction in ends and ends[direction]!=end:raise ValueError('conflicting_fin')
                 ends[direction]=end
         if writer is None:raise ValueError('selected_connection_not_found')
-        undecoded=0
         for direction in ('client','server'):
             if direction not in streams:raise ValueError('missing_direction')
-            if interrupted and ends.get(direction)!=streams[direction].next_sequence:
+            if interrupted and (direction in broken or ends.get(direction)!=streams[direction].next_sequence):
                 undecoded+=streams[direction].buffered_bytes+codecs[direction].framer.buffered_bytes
                 continue
             streams[direction].finish()
@@ -94,7 +106,7 @@ def replay(source, destination, *, profile, client, server, keys, encrypted_from
             writer.stream.flush()
             validate_output(writer.partial, writer.records)
         receipt=writer.commit()
-        closed=all(ends.get(d)==streams[d].next_sequence for d in streams)
+        closed=not broken and all(ends.get(d)==streams[d].next_sequence for d in streams)
         receipt.update({'selected_tcp_packets':selected,'world_frames':sum(c.frames for c in codecs.values()),
                         'transport_complete':not reset_seen and closed,
                         'termination_basis':'process_exit' if process_exited else 'tcp_fin' if closed else 'capture_interrupted',

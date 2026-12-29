@@ -38,8 +38,11 @@ The default folder is `%LOCALAPPDATA%\HXARK\Sniffer`. Recovery data stays under
 PKTs include timestamps, UTC offset, game locale and connection identifiers.
 The adjacent `.pkt.capture.json` records the checksum, counts and capture status.
 Interrupted captures and reported packet loss are flagged in the app.
-If the network adapter in use disconnects or disk space runs low, the PKT is saved
-up to that moment and marked incomplete. Losing an unused adapter does not stop the recording.
+
+If a recording ends early, the PKT is saved up to that moment and marked incomplete.
+This covers a lost network adapter, low disk space, a capture limit, and closing the
+sniffer or Windows during play. Recording then starts again by itself; restart WoW
+to record everything. Losing an unused adapter does not stop the recording.
 
 ## Parsing
 
@@ -53,9 +56,9 @@ New WoW builds need validation. Download the updated EXE when support is added.
 The app checks GitHub for a newer release and shows a **Download** button when one
 is available. It does not update itself or send capture data.
 
-Capture limits: 12 hours, 1 GiB input, 1 million candidate packets, 8 interfaces,
-32 flows per interface and 32 session-key snapshots. The app warns near these
-limits and keeps recovery data if capture stops early. IPv6 is not captured.
+Limits per session: 12 hours, 1 GiB of network data, 8 million packets, 256
+connections and 8 network adapters. The app warns near these limits. IPv6 is not
+captured; turn it off in WoW's network options if the app reports it.
 
 ## Build
 

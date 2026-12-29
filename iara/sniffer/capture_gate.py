@@ -3,6 +3,7 @@
 A flow requires a fresh SYN and an exact four-tuple match in the owner table.
 """
 from dataclasses import dataclass, field
+from .limits import MAX_CONNECTIONS
 from .pcap import TCPSegment
 
 
@@ -16,7 +17,7 @@ class _Flow:
 
 
 class CaptureGate:
-    def __init__(self, local, servers, *, server_port=None, interface_scope=False, ttl=10.0, max_bytes=8*1024*1024, max_flows=32):
+    def __init__(self, local, servers, *, server_port=None, interface_scope=False, ttl=10.0, max_bytes=8*1024*1024, max_flows=MAX_CONNECTIONS):
         import ipaddress
         if type(interface_scope) is not bool or (interface_scope and (local is not None or server_port is None)):
             raise ValueError('invalid_capture_scope')
@@ -34,7 +35,7 @@ class CaptureGate:
             raise ValueError('invalid_quarantine_ttl')
         if type(max_bytes) is not int or not 1 <= max_bytes <= 16*1024*1024:
             raise ValueError('invalid_quarantine_limit')
-        if type(max_flows) is not int or not 1 <= max_flows <= 32:
+        if type(max_flows) is not int or not 1 <= max_flows <= MAX_CONNECTIONS:
             raise ValueError('invalid_flow_limit')
         self.ttl, self.max_bytes, self.max_flows = ttl, max_bytes, max_flows
         self.flows = {}

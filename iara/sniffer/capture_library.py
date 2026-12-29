@@ -13,9 +13,9 @@ import stat
 import struct
 import tempfile
 
+from .limits import MAX_CONNECTIONS, MAX_PKT_BYTES, MAX_PKT_RECORDS
 from .updates import safe_store
 
-MAX_BYTES = 1024**3
 SESSION = re.compile(r'\d{8}-\d{6}-[a-f0-9]{8}')
 # Known labels; unknown locations keep their numeric IDs.
 MAP_NAMES = {0: 'Eastern-Kingdoms', 1: 'Kalimdor', 2771: 'Voidstorm'}
@@ -44,7 +44,7 @@ def describe_capture(source):
     """
     source = Path(source)
     before = _regular(source)
-    if not 66 <= before.st_size <= MAX_BYTES:
+    if not 66 <= before.st_size <= MAX_PKT_BYTES:
         raise ValueError('capture_size_limit')
     maps, areas = [], []
     uncertain = False
@@ -70,7 +70,7 @@ def describe_capture(source):
         started = struct.unpack_from('<I', header, 54)[0]
         offset, records = 66 + additional, 0
         while offset < before.st_size:
-            if records >= 1000000:
+            if records >= MAX_PKT_RECORDS:
                 raise ValueError('capture_record_limit')
             stream.seek(offset)
             raw = stream.read(20)
@@ -140,7 +140,7 @@ def _hash(path):
 
 def publish_capture(source, dumps, session, sequence, expected_sha256, *, remove_source=False):
     """Export an independent copy atomically, without overwriting existing files."""
-    if not SESSION.fullmatch(session) or type(sequence) is not int or not 1 <= sequence <= 256:
+    if not SESSION.fullmatch(session) or type(sequence) is not int or not 1 <= sequence <= 8*MAX_CONNECTIONS:
         raise ValueError('invalid_capture_identity')
     if type(expected_sha256) is not str or not re.fullmatch(r'[0-9a-f]{64}', expected_sha256):
         raise ValueError('missing_capture_digest')

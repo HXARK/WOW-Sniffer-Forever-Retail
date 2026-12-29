@@ -1,14 +1,15 @@
 """PKT 3.1 structure checks without reading payloads or session keys."""
+from .sniffer.limits import MAX_PKT_RECORDS
 
 
-def scan(stream, max_records=1000000):
+def scan(stream, max_records=MAX_PKT_RECORDS):
     """Count records from container headers.
 
     The stream remains at next_offset on success. A record limit stops inspection
     before the next record, so unexamined trailing data is not validated.
     """
     if (not isinstance(max_records, int) or isinstance(max_records, bool)
-            or not 1 <= max_records <= 1000000):
+            or not 1 <= max_records <= MAX_PKT_RECORDS):
         raise ValueError('invalid_limit')
 
     def position():
@@ -99,7 +100,7 @@ def scan(stream, max_records=1000000):
             'next_offset': offset, 'complete': offset == size}
 
 
-def inspect_file(path, max_records=1000000):
+def inspect_file(path, max_records=MAX_PKT_RECORDS):
     """Inspect a regular PKT file and reject size/mtime changes during the scan.
 
     Use a closed capture: changes that preserve size and mtime are not detected.
@@ -110,8 +111,7 @@ def inspect_file(path, max_records=1000000):
     selected=Path(path)
     info=selected.stat()
     if not stat.S_ISREG(info.st_mode):raise ValueError('not_regular_file')
-    # Unbuffered reads avoid prefetching adjacent private payload/key bytes.
-    with selected.open('rb',buffering=0) as stream:
+    with selected.open('rb') as stream:
         before=os.fstat(stream.fileno())
         if not stat.S_ISREG(before.st_mode):raise ValueError('not_regular_file')
         result=scan(stream,max_records)
@@ -126,7 +126,7 @@ def main():
     import json
     from pathlib import Path
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('file',type=Path)
-    p.add_argument('--max-records',type=int,default=1000000)
+    p.add_argument('--max-records',type=int,default=MAX_PKT_RECORDS)
     a=p.parse_args()
     try:result=inspect_file(a.file,a.max_records)
     except (OSError,ValueError) as exc:

@@ -17,18 +17,18 @@ import threading
 import time
 import uuid
 
-from .windows_inventory import _apis, U32, PTR, find_process, process_path, tcp_rows, udp_wildcard_ports, adapter_addresses
+from .windows_inventory import _apis, U32, PTR, find_processes, process_path, tcp_rows, udp_wildcard_ports, adapter_addresses
 from .windows_session import snapshot
-from .local_secrets import protect
+from .local_secrets import protect, unprotect
 from .maintenance import inspect_build
 from .profiles import is_forever
+from .limits import MAX_SECONDS, MAX_BYTES, MAX_PACKETS, MAX_CONNECTIONS, MAX_SNAPSHOTS
 
-MAX_SECONDS = 12 * 60 * 60
-MAX_BYTES = 1024**3
-MAX_PACKETS = 1000000
 MAX_ADAPTERS = 8
 # Saving writes a working PKT and its published copy, each often twice the input.
 EXPORT_RESERVE = 4
+DISK_STOP = 256 * 1024**2
+DISK_WARN = 512 * 1024**2
 
 
 class ProcessOwner:
@@ -49,6 +49,8 @@ class ProcessOwner:
         self.ipv6_inventory_complete = True
         self.next_ipv6 = 0
         self.udp_world = False
+        self.already_open = self.multiple = False
+        self.next_rows = 0
 
     def poll(self):
         if self.exited:
@@ -57,18 +59,14 @@ class ProcessOwner:
         if self.handle is None:
             if time.monotonic() < self.next_discovery:
                 return
-            self.next_discovery = time.monotonic() + .25
+            self.next_discovery = time.monotonic() + 1
             found = []
             for path in self.clients:
-                try:
-                    found.append((path, find_process(path)))
-                except ValueError as exc:
-                    if str(exc) != 'wow_process_not_unique_or_not_running':
-                        raise
-            if not found:
-                return
+                found.extend((path, pid) for pid in find_processes(path))
+            # Never choose between clients. Attach once only one remains.
+            self.multiple = len(found) > 1
             if len(found) != 1:
-                raise ValueError('multiple_wow_clients')
+                return
             self.wow, pid = found[0]
             handle = self.k.OpenProcess(0x1000, False, pid)
             if not handle:
@@ -97,6 +95,9 @@ class ProcessOwner:
                 self.exited = True
             self.rows = ()
             return
+        if not newly_attached and time.monotonic() < self.next_rows:
+            return
+        self.next_rows = time.monotonic() + .1
         rows = tcp_rows(self.pid, connecting=True)
         if time.monotonic() >= self.next_ipv6:
             try:
@@ -124,6 +125,9 @@ class ProcessOwner:
             self.rows = ()
         else:
             self.rows = tuple((tuple(r['client']), tuple(r['server'])) for r in rows if r['server'][1] == 3724)
+            if newly_attached:
+                # Connections that already exist cannot be recorded from their start.
+                self.already_open = bool(self.rows)
 
     def close(self):
         if self.handle is not None:
@@ -162,17 +166,18 @@ class SessionArchive:
         try:
             value = snapshot(self.wow, expected_pid=pid, verified_image=self.verified)
         except ValueError as exc:
-            if str(exc) in {'session_root_unavailable', 'session_not_initialized',
-                            'session_changed_during_read', 'session_memory_unavailable',
-                            'wow_process_not_unique_or_not_running'}:
-                self.last_error = 'session_not_ready'
-                return
-            raise
+            if str(exc) in {'client_changed_during_capture', 'process_identity_changed',
+                            'readonly_process_access_denied', 'session_profile_mismatch'}:
+                raise
+            # The game rewrites these fields while connecting. Try again shortly.
+            self.last_error = 'session_not_ready'
+            return
         raw = json.dumps(value, sort_keys=True).encode()
-        digest = hashlib.sha256(raw).digest()
+        # Decoding uses the session value only. Per-connection slots change constantly.
+        digest = hashlib.sha256(str(value['session']).encode()).digest()
         if digest in self.digests:
             return
-        if len(self.paths) >= 32:
+        if len(self.paths) >= MAX_SNAPSHOTS:
             raise ValueError('session_archive_limit')
         destination = self.output / f'private-session-{len(self.paths)+1:02d}.dpapi'
         with destination.open('xb') as f:
@@ -184,7 +189,11 @@ class SessionArchive:
 
 def export_captures(output, adapter_outputs, secrets, *, process_exited, dumps=None, metadata=None,
                     interrupted=False):
-    """Try session snapshots and export validated PKT candidates."""
+    """Try session snapshots and export validated PKT candidates.
+
+    A connection with missing data keeps the messages before the gap and is
+    marked as recovered. The original network data always stays in the session.
+    """
     from scripts.sniffer_decode_session import decode
     results = []
     context_path = output / 'private-metadata.json'
@@ -204,22 +213,29 @@ def export_captures(output, adapter_outputs, secrets, *, process_exited, dumps=N
         if not flows_path.exists():
             continue
         flows = json.loads(flows_path.read_text())
-        if not isinstance(flows, list) or len(flows) > 32:
+        if not isinstance(flows, list) or len(flows) > MAX_CONNECTIONS:
             raise ValueError('invalid_flow_selection')
         for index, flow in enumerate(flows):
-            if not re.fullmatch(r'world-\d{2}\.pcap', flow.get('file', '')):
+            if not re.fullmatch(r'world-\d{2,3}\.pcap', flow.get('file', '')):
                 raise ValueError('invalid_capture_file')
             number = len(results)+1
             record = {'file': f'world-{number:03d}.pkt', 'ok': False, 'code': 'authenticated_decode_incomplete'}
-            for attempt, secret in enumerate(secrets):
+            # Accept a gap only after every snapshot failed to decode the whole connection.
+            attempts = [(partial, attempt, secret) for partial in ((True,) if interrupted else (False, True))
+                        for attempt, secret in enumerate(secrets)]
+            for partial, attempt, secret in attempts:
                 temporary = candidates / f'{number:03d}-{attempt:02d}.pkt'
                 try:
                     receipt = decode(source_dir / flow['file'], temporary, secret, flows_path, index,
-                                     process_exited=process_exited, max_bytes=MAX_BYTES, max_packets=MAX_PACKETS,
+                                     process_exited=process_exited and not partial, max_bytes=MAX_BYTES, max_packets=MAX_PACKETS,
                                      metadata=metadata, connection_index=number,
-                                     interrupted=interrupted)
+                                     interrupted=partial)
                 except (ValueError, OSError, TypeError, KeyError, IndexError) as exc:
-                    if type(exc) is ValueError and str(exc) in {
+                    try:
+                        temporary.with_name(temporary.name+'.partial').unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    if partial == interrupted and type(exc) is ValueError and str(exc) in {
                         'unsupported_authentication_layout','unsupported_challenge_layout',
                         'handshake_incomplete','encryption_enable_not_confirmed',
                         'encryption_ack_not_confirmed','message_limit','decoded_batch_limit',
@@ -241,9 +257,55 @@ def export_captures(output, adapter_outputs, secrets, *, process_exited, dumps=N
                 except (OSError, ValueError):
                     record['code'] = 'capture_publish_failed'
                     # Keep the candidate for recovery; another key cannot fix a filesystem error.
+                if partial and not interrupted:
+                    record['recovered'] = True
                 break
             results.append(record)
     return results
+
+
+def recover_sessions(captures, dumps, notify=lambda value: None):
+    """Export sessions that ended without a result, such as after a shutdown."""
+    from .capture_library import SESSION
+    from .capture_quality import write_session_metadata
+    from .updates import update_lock, safe_store, default_store
+    captures = Path(captures)
+    saved = 0
+    with update_lock(safe_store(default_store())):
+        for output in sorted(captures.iterdir()) if captures.is_dir() else ():
+            if not SESSION.fullmatch(output.name) or output.is_symlink() or (output/'result.json').exists():
+                continue
+            secrets = sorted(output.glob('private-session-*.dpapi'))
+            folders = sorted(output.glob('private-adapter-*'))
+            size = sum(p.stat().st_size for f in folders for p in f.glob('world-*.pcap'))
+            if (not secrets or not size or
+                    shutil.disk_usage(captures).free < DISK_STOP + EXPORT_RESERVE*size):
+                continue
+            notify({'state': 'recovering'})
+            try:
+                key = json.loads(unprotect(secrets[0].read_bytes()))
+                shutil.rmtree(output/'private-candidates', ignore_errors=True)
+                results = export_captures(output, folders, secrets, process_exited=False,
+                                          dumps=Path(dumps)/output.name, interrupted=True)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            result = {'build': key['build'], 'reason': 'sniffer_terminated', 'captures': results,
+                      'complete': False, 'errors': [{'code': 'sniffer_terminated'}],
+                      'session_folder': output.name, 'uploaded': False, 'warnings': [],
+                      'session_snapshots': len(secrets), 'uncaptured_owned_connections': 0,
+                      'unsupported_game_connections': 0, 'capture_stats_status': 'unavailable',
+                      'capture_dropped_packets': None}
+            try:
+                if any(r['ok'] for r in results):
+                    write_session_metadata(Path(dumps)/output.name, result, key, None)
+                with (output/'result.json').open('x') as f:
+                    json.dump(result, f, indent=2)
+            except (OSError, ValueError, KeyError):
+                pass
+            saved += sum(r['ok'] for r in results)
+    if saved:
+        notify({'state': 'recovered', 'files': saved})
+    return saved
 
 
 def run_session(wow, captures, stop, notify=lambda value: None, *,
@@ -279,7 +341,7 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
         raise ValueError('capture_adapter_unavailable')
     captures = Path(captures)
     captures.mkdir(parents=True, exist_ok=True)
-    if shutil.disk_usage(captures).free < MAX_BYTES + 256*1024**2:
+    if shutil.disk_usage(captures).free < DISK_WARN:
         raise ValueError('insufficient_capture_disk')
     output = captures / (datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + uuid.uuid4().hex[:8])
     output.mkdir()
@@ -292,6 +354,7 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
     unsupported_connections = set()
     warnings = set()
     session_started = None
+    blocked = metadata_failed = False
     mutex = threading.Lock()
     reason = 'user_stopped'
     def emit(state, **values):
@@ -301,24 +364,25 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
             warnings.add(code)
             emit('warning', code=code)
     def release_idle_adapters():
-        """Stop tracking lost adapters that carried no game traffic.
+        """Stop tracking failed adapters that carried no game traffic.
 
         The remaining collectors keep recording. A game connection that was only
-        on the lost adapter is still reported as an uncaptured connection.
+        on the failed adapter is still reported as an uncaptured connection.
         """
-        if owner.pid is None:
-            return  # Before the game, a detach rearms every current adapter.
         with mutex:
-            failed_adapters = {e.get('adapter') for e in errors}
-            if not set(range(len(adapters))) - idle_lost - failed_adapters:
+            errors[:] = [e for e in errors if e.get('adapter') not in idle_lost]
+            failed_adapters = {e['adapter'] for e in errors if 'adapter' in e}
+            if not ready - idle_lost - failed_adapters:
                 return
-            idle = [e for e in errors if e['code'] == 'capture_adapter_detached' and e['adapter'] in ready
-                    and receipts.get(e['adapter'], {}).get('persisted_packets') == 0]
-            for error in idle:
-                errors.remove(error)
-                idle_lost.add(error['adapter'])
+            if owner.pid is None:
+                # Before the game, a detach rearms every current adapter instead.
+                idle = {e['adapter'] for e in errors if 'adapter' in e and e['code'] != 'capture_adapter_detached'}
+            else:
+                idle = {i for i in failed_adapters if receipts.get(i, {}).get('persisted_packets') == 0}
+            idle_lost.update(idle)
+            errors[:] = [e for e in errors if e.get('adapter') not in idle_lost]
         if idle:
-            warn('idle_adapter_lost')
+            warn('adapter_skipped' if owner.pid is None else 'idle_adapter_lost')
     def worker(index, local, interface, folder):
         def armed():
             with mutex:
@@ -328,9 +392,9 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
                 progress[index] = value
         try:
             receipts[index] = capture(folder, interface=interface, local=local, servers=None,
-                server_port=3724, interface_scope=True, owner=lambda: list(owner.rows), seconds=seconds,
-                on_ready=armed, on_progress=report, stop_requested=halt, max_bytes=MAX_BYTES//len(adapters),
-                max_packets=MAX_PACKETS//len(adapters), duration_started=lambda: session_started)
+                server_port=3724, interface_scope=True, owner=lambda: [] if blocked else list(owner.rows), seconds=seconds,
+                on_ready=armed, on_progress=report, stop_requested=halt, max_bytes=MAX_BYTES,
+                max_packets=MAX_PACKETS, duration_started=lambda: session_started)
         except Exception as exc:
             safe = {'capture_limit', 'capture_flow_limit', 'capture_quarantine_full', 'capture_not_ready',
                     'capture_tuple_reused', 'capture_process_failed', 'truncated_ipv4', 'truncated_tcp',
@@ -357,8 +421,9 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
                 t.start()
             started = time.monotonic()
             exited_at = None
-            next_snapshot = 0
-            last_state = None
+            next_snapshot = next_client_check = 0
+            last_state = 'arming'
+            emit(last_state, adapters=0)
             while not stop.is_set():
                 owner.poll()
                 now = time.monotonic()
@@ -366,35 +431,56 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
                     session_started = now
                     wow = getattr(owner, 'wow', wow)
                     observation, verified = clients[wow]
-                    if not observation['capture_allowed']:
-                        raise ValueError('unsupported_build')
-                    archive = archive_factory(wow, output, verified)
-                if owner.pid is not None and not owner.exited and context is None:
+                    if observation['capture_allowed']:
+                        archive = archive_factory(wow, output, verified)
+                    else:
+                        # Wait for this client to close. Its traffic is not saved.
+                        blocked = True
+                        warn('unsupported_build')
+                    if getattr(owner, 'already_open', False) and not blocked:
+                        warn('game_already_open')
+                if owner.pid is None:
+                    if getattr(owner, 'multiple', False):
+                        warn('multiple_wow_clients')
+                    if now >= next_client_check:
+                        next_client_check = now+2
+                        if any(not path.is_file() or (path.stat().st_size, path.stat().st_mtime_ns) != value[1]['stat']
+                               for path, value in clients.items()):
+                            reason = 'client_changed'  # WoW was updated while waiting.
+                            break
+                if owner.pid is not None and not owner.exited and context is None and not blocked:
                     context = capture_context(wow)
+                    try:
+                        with (output/'private-metadata.json').open('x', encoding='utf-8') as stream:
+                            json.dump(context, stream, indent=2)
+                    except OSError:
+                        metadata_failed = True
                     if is_forever(observation['build']) and prefers_tcp(wow) is False:
                         warn('world_tcp_not_selected')
-                owned_connections.update(owner.rows)
-                unsupported_connections.update(getattr(owner, 'unsupported_rows', ()))
-                if len(unsupported_connections) > MAX_ADAPTERS * 32:
+                if not blocked:
+                    owned_connections.update(owner.rows)
+                    unsupported_connections.update(getattr(owner, 'unsupported_rows', ()))
+                if len(unsupported_connections) > MAX_ADAPTERS * MAX_CONNECTIONS:
                     raise ValueError('owned_connection_limit')
-                if len(owned_connections) > MAX_ADAPTERS * 32:
+                if len(owned_connections) > MAX_ADAPTERS * MAX_CONNECTIONS:
                     raise ValueError('owned_connection_limit')
                 release_idle_adapters()
                 now = time.monotonic()
                 with mutex:
-                    armed_count = len(ready)
+                    armed_count = len(ready - idle_lost)
+                    expected = len(adapters) - len(idle_lost)
                     failed = bool(errors)
+                    pending = set(range(len(adapters))) - ready - idle_lost - {e.get('adapter') for e in errors}
                     captured = sum(v.get('persisted_packets', 0) for v in progress.values())
+                    used = max(sum(v.get('input_bytes', 0) for v in progress.values())/MAX_BYTES,
+                               sum(v.get('candidate_packets', 0) for v in progress.values())/MAX_PACKETS,
+                               max((v.get('tracked_connections', 0) for v in progress.values()), default=0)/MAX_CONNECTIONS)
                     reserve = EXPORT_RESERVE * sum(v.get('input_bytes', 0) for v in progress.values())
-                    near_limit = any(
-                        v.get('input_bytes', 0) >= MAX_BYTES//len(adapters)*.8 or
-                        v.get('candidate_packets', 0) >= MAX_PACKETS//len(adapters)*.8 or
-                        v.get('tracked_connections', 0) >= 25 for v in progress.values())
                 if not owner.exited:
                     if unsupported_connections:warn('unsupported_game_connection')
                     if getattr(owner, 'udp_world', False) and is_forever(observation['build']):
                         warn('world_connection_uses_udp')
-                    if (near_limit or (archive is not None and len(archive.paths) >= 25) or
+                    if (used >= .8 or
                         (session_started is not None and now-session_started >= seconds*.9)):
                         warn('capture_limit_near')
                 if owner.exited:
@@ -404,65 +490,71 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
                     if now-exited_at >= exit_grace:
                         reason = 'process_exited'
                         break
-                elif owner.pid is not None and owner.rows and now >= next_snapshot:
+                elif archive is not None and owner.rows and now >= next_snapshot:
                     try:
                         archive.sample(owner.pid)
-                    except (ValueError, OSError):
+                    except (ValueError, OSError) as exc:
                         owner.poll()
-                        if not owner.exited:raise
+                        if not owner.exited:
+                            if str(exc) != 'readonly_process_access_denied':raise
+                            warn(str(exc))  # Keep the network data and try again.
                     next_snapshot = now+1
                 state = ('recording' if captured else 'awaiting_traffic') if owner.pid is not None else 'waiting'
-                if armed_count != len(adapters):
+                if blocked:
+                    state = 'unsupported'
+                elif armed_count != expected:
                     state = 'arming'
                 if not owner.exited and state != last_state:
                     emit(state, adapters=armed_count)
                     last_state = state
-                if failed:
+                # Before the game, let the other adapters finish arming first.
+                if failed and not (owner.pid is None and pending and now-started <= 12):
                     reason = 'adapter_error'
                     break
-                if not all(t.is_alive() for i, t in enumerate(workers) if i not in idle_lost):
+                if used >= 1 or not failed and not all(t.is_alive() for i, t in enumerate(workers) if i not in idle_lost):
                     reason = 'capture_limit'
                     break
                 if session_started is not None and now-session_started >= seconds:
                     reason = 'duration_limit'
                     break
-                if now-started > 12 and armed_count != len(adapters):
-                    raise ValueError('capture_not_ready')
+                if now-started > 12 and armed_count != expected:
+                    if not armed_count:
+                        raise ValueError('capture_not_ready')
+                    with mutex:idle_lost.update(set(range(len(adapters))) - ready)
+                    warn('adapter_skipped')
                 free = shutil.disk_usage(output).free
-                if free < 512*1024**2 + reserve:warn('capture_disk_low')
-                if free < 256*1024**2 + reserve:
+                if free < DISK_WARN + reserve:warn('capture_disk_low')
+                if free < DISK_STOP + reserve:
                     raise ValueError('insufficient_capture_disk')
                 stop.wait(.05)
         except Exception as exc:
             reason = 'supervisor_error'
             safe = {'client_changed_during_capture', 'process_identity_changed', 'session_archive_limit',
-                    'readonly_process_access_denied', 'capture_not_ready', 'insufficient_capture_disk',
-                    'owned_connection_limit', 'multiple_wow_clients', 'unsupported_build'}
+                    'capture_not_ready', 'insufficient_capture_disk', 'owned_connection_limit'}
             errors.append({'code': str(exc) if str(exc) in safe else 'automatic_capture_failed'})
         finally:
             halt.set()
             for thread in workers:
                 thread.join(20)
             owner.close()
-            if context is not None:
-                try:
-                    with (output/'private-metadata.json').open('x', encoding='utf-8') as stream:
-                        json.dump(context, stream, indent=2)
-                except OSError:
-                    errors.append({'code': 'capture_metadata_save_failed'})
         if any(t.is_alive() for t in workers):
             raise ValueError('capture_shutdown_incomplete')
         if reason == 'process_exited':
             release_idle_adapters()  # An adapter may detach while collectors close.
-        emit('saving')
+        if metadata_failed:
+            errors.append({'code': 'capture_metadata_save_failed'})
+        if blocked:
+            errors.append({'code': 'unsupported_build'})
+        elif 'readonly_process_access_denied' in warnings and not archive.paths:
+            errors.append({'code': 'readonly_process_access_denied'})
+        if owner.pid is not None:
+            emit('saving')
         secrets = archive.paths if archive is not None else []
         try:
             options = {'dumps': session_dumps} if session_dumps is not None else {}
             if context is not None:options['metadata'] = context
-            # A lost adapter or low disk space still leaves valid packets before the cut.
-            if reason in ('adapter_error', 'supervisor_error') and all(
-                    e['code'] in ('capture_adapter_detached', 'insufficient_capture_disk') for e in errors):
-                options['interrupted'] = True
+            # Every early end still leaves valid packets before the cut.
+            if reason != 'process_exited':options['interrupted'] = True
             results = export(output, folders, secrets, process_exited=reason == 'process_exited', **options)
         except Exception:
             errors.append({'code':'export_failed'})
@@ -473,7 +565,7 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
         for folder in folders:
             try:
                 flows = json.loads((folder/'private-flows.json').read_text())
-                if not isinstance(flows, list) or len(flows) > 32:
+                if not isinstance(flows, list) or len(flows) > MAX_CONNECTIONS:
                     raise ValueError('invalid_flow_selection')
                 captured_connections.update((tuple(f['client']), tuple(f['server']))
                                             for f in flows if f.get('packets', 0) > 0)
@@ -510,6 +602,9 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
             errors.append({'code': 'owned_game_flow_not_captured', 'count': missing_connections})
         if missing_orders:
             errors.append({'code': 'ordered_connection_not_captured', 'count': missing_orders})
+        gaps = sum(r.get('recovered', False) for r in results)
+        if gaps:
+            errors.append({'code': 'capture_data_gap', 'count': gaps})
         if reason == 'process_exited' and not results and not errors:
             if not totals['candidate_packets']:
                 code = 'no_game_packets'
@@ -518,11 +613,9 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
             else:
                 code = 'no_exportable_game_flow'
             errors.append({'code': code})
-        retry_before_game = (owner.pid is None and not secrets and not results and
-            ((bool(errors) and all(e['code'] == 'capture_adapter_detached' for e in errors))
-             or (not errors and reason in ('duration_limit', 'capture_limit'))))
+        retry_before_game = owner.pid is None and reason != 'user_stopped'
         result = {'build': observation['build'], 'reason': reason, 'captures': results,
-                  'complete': bool(results) and all(r['ok'] for r in results) and not errors,
+                  'complete': reason == 'process_exited' and bool(results) and all(r['ok'] for r in results) and not errors,
                   'errors': errors, 'adapter_count': len(adapters), 'uploaded': False,
                   'session_snapshots': len(secrets), 'capture_counts': totals,
                   'observed_owned_connections': len(owned_connections),
@@ -547,6 +640,6 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
         with (output / 'result.json').open('x') as f:
             json.dump(result, f, indent=2)
         emit('network_wait' if retry_before_game else 'saved' if result['complete'] else 'incomplete',
-             files=sum(r['ok'] for r in results), reason=reason, forever=is_forever(observation['build']),
+             files=sum(r['ok'] for r in results), records=sum(r.get('records', 0) for r in decoded), reason=reason, forever=is_forever(observation['build']),
              capture_stats_status=result['capture_stats_status'], errors=[e['code'] for e in errors])
         return result

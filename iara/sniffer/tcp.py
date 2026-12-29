@@ -59,12 +59,14 @@ class TCPStream:
             raise ValueError('buffer_limit')
 
         history_start = self._next - len(self._history)
-        if start < history_start:
-            raise ValueError('history_unavailable')
+        if len(payload) == 1 and start == self._next - 1:
+            return b''  # Keep-alive probes repeat one sequence number with any byte.
         if start < self._next:
-            overlap_end = min(end, self._next)
-            if (payload[:overlap_end - start] !=
-                    self._history[start - history_start:overlap_end - history_start]):
+            # Only the retained history can be compared. Older bytes were already emitted.
+            known = max(start, history_start)
+            overlap_end = max(known, min(end, self._next))
+            if (payload[known - start:overlap_end - start] !=
+                    self._history[known - history_start:overlap_end - history_start]):
                 raise ValueError('conflicting_overlap')
 
         # Validate every queued overlap, including after a retransmitted prefix.

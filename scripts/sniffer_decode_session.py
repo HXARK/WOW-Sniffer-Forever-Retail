@@ -10,6 +10,7 @@ sys.path.insert(0,str(ROOT))
 from iara.sniffer.local_secrets import unprotect
 from iara.sniffer.handshake import inspect_handshake
 from iara.sniffer.profiles import select_profile
+from iara.sniffer.limits import MAX_CONNECTIONS
 from iara.sniffer.replay import replay
 from iara.capture_inspector import inspect_file
 
@@ -32,8 +33,8 @@ def decode(source,destination,protected,flows,flow_index,*,process_exited=False,
     secret=json.loads(unprotect(_bounded_read(protected,65536)))
     profile=select_profile(secret['build'],experimental=True,image_sha256=secret['image_sha256'])
     if profile.layout is None:raise ValueError('unsupported_session_profile')
-    connections=json.loads(_bounded_read(flows,65536))
-    if type(connections) is not list or type(flow_index) is not int or not 0<=flow_index<len(connections)<=32:
+    connections=json.loads(_bounded_read(flows,1024*1024))
+    if type(connections) is not list or type(flow_index) is not int or not 0<=flow_index<len(connections)<=MAX_CONNECTIONS:
         raise ValueError('invalid_flow_selection')
     flow=connections[flow_index]
     if source.name!=flow['file']:raise ValueError('capture_file_mismatch')

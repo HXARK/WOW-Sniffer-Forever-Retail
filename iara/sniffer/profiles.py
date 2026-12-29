@@ -200,4 +200,4 @@ def select_profile(build, *, experimental=False, image_sha256=None):
 
 def is_forever(build):
     profile = active_profiles().get(build)
-    return profile is not None and profile.version.startswith('1.60.')
+    return profile is not None and profile.version.startswith('1.')

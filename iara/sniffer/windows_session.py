@@ -36,13 +36,14 @@ def read_session(read, base, layout=DEFAULT_LAYOUT):
         raise ValueError('session_not_initialized')
     raw_slots = [block(root+n*layout.slot_stride+layout.slots_offset,96) for n in range(layout.slot_count)]
     result = []
+    mismatch = False
     for slot, value in enumerate(raw_slots):
         client,server,key = value[:32],value[32:64],value[64:]
         if client == bytes(32) or server == bytes(32) or key == bytes(32):
             continue
-        expected = derive_encryption(session,client,server)
-        if not hmac.compare_digest(expected,key):
-            raise ValueError('session_key_mismatch')
+        if not hmac.compare_digest(derive_encryption(session,client,server),key):
+            mismatch = True
+            continue
         result.append({'slot':slot,'client_challenge':client.hex(),
                        'server_challenge':server.hex(),'key':key.hex()})
     # Do not combine fields from a login/realm transition occurring during read.
@@ -50,6 +51,8 @@ def read_session(read, base, layout=DEFAULT_LAYOUT):
         raise ValueError('session_changed_during_read')
     if any(block(root+n*layout.slot_stride+layout.slots_offset,96) != value for n,value in enumerate(raw_slots)):
         raise ValueError('session_changed_during_read')
+    if mismatch:
+        raise ValueError('session_key_mismatch')
     if not result:
         raise ValueError('session_not_initialized')
     return {'session':session.hex(),'keys':result}
@@ -72,10 +75,9 @@ def snapshot(wow, *, expected_pid=None, verified_image=None):
         digest=verified_image['sha256'];build=verified_image['build']
     profile=select_profile(build,image_sha256=digest)
     if profile.layout is None:raise ValueError('session_profile_mismatch')
-    pid=find_process(wow);k=_apis();h=k.OpenProcess(0x410,False,pid)
+    pid=find_process(wow) if expected_pid is None else expected_pid;k=_apis();h=k.OpenProcess(0x410,False,pid)
     if not h:raise ValueError('readonly_process_access_denied')
     try:
-        if expected_pid is not None and pid!=expected_pid:raise ValueError('process_identity_changed')
         if os.path.normcase(process_path(k,h)) != os.path.normcase(str(wow)):
             raise ValueError('process_identity_changed')
         ps=C.WinDLL('psapi',use_last_error=True)

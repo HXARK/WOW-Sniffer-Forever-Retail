@@ -20,6 +20,46 @@ UNSUPPORTED='This WoW build needs a compatibility update.'
 UNSUPPORTED_UPDATE='This WoW build needs a newer sniffer. Click Download to get it.'
 RELEASE_CHECK_MS=6*60*60*1000
 WORLD_TCP='In WoW chat, type /console userTCPSelection 1, then restart WoW.'
+LIMITS=('capture_limit','duration_limit','capture_flow_limit','session_archive_limit','owned_connection_limit')
+# The first matching reason is shown with the last session.
+REASONS=(
+    (LIMITS,'The capture limit was reached.'),
+    (('insufficient_capture_disk',),'Recording stopped because disk space ran low.'),
+    (('capture_adapter_detached',),'Recording stopped when the network adapter disconnected.'),
+    (('readonly_process_access_denied',),'Windows denied access to WoW. Run the sniffer as administrator.'),
+    (('unsupported_game_connection',),"An IPv6 connection was not captured. Turn off IPv6 in WoW's network options."),
+    (('capture_packet_loss',),'The capture driver dropped some packets.'),
+    (('ordered_connection_not_captured','owned_game_flow_not_captured'),'Some game data is missing.'),
+    (('capture_data_gap',),'Some packets were missed. Everything before the gap is saved.'),
+    (('no_game_packets','no_owned_game_flow'),'No game connection was seen.'),
+)
+WARNINGS={
+    'capture_limit_near':'Capture nearing its limit. Close WoW soon to finish this session.',
+    'idle_adapter_lost':'An unused network adapter disconnected. Recording continues.',
+    'adapter_skipped':'A network adapter is unavailable. The others are ready.',
+    'game_already_open':'WoW was already open. Restart WoW to record everything.',
+    'multiple_wow_clients':'Open only one WoW client. Recording starts when one remains.',
+    'readonly_process_access_denied':'Windows denied access to WoW. Run the sniffer as administrator.',
+    'world_tcp_not_selected':'World data may not be recorded. '+WORLD_TCP,
+    'world_connection_uses_udp':'World data is not being recorded. '+WORLD_TCP,
+    'capture_disk_low':'Disk space is running low. Close WoW soon to save this session.',
+    'unsupported_game_connection':"An IPv6 connection is not recorded. Turn off IPv6 in WoW's network options.",
+}
+
+
+def session_summary(event,update_version=None):
+    """Describe a finished session; the text stays visible while waiting for WoW."""
+    count,errors=event['files'],event.get('errors',[])
+    text='Last session: '+(f"{count} PKT {'file' if count==1 else 'files'} saved" if count else 'no PKT saved')
+    if count and event.get('records'):text+=f", {event['records']:,} messages"
+    text+='.'
+    if event['state']=='saved':
+        return text+(' Loss counters unavailable.' if event.get('capture_stats_status')=='unavailable' else '')
+    if 'unsupported_build' in errors:return text+' '+(UNSUPPORTED_UPDATE if update_version else UNSUPPORTED)
+    if 'ordered_connection_not_captured' in errors and event.get('forever'):return text+' World data is missing. '+WORLD_TCP
+    for codes,reason in REASONS:
+        if any(code in codes for code in (*errors,event.get('reason'))):return text+' '+reason
+    return text+' Some data needs review.'
 
 
 def start(*,smoke_test=False):
@@ -38,6 +78,7 @@ def start(*,smoke_test=False):
     status=tk.StringVar(value='Starting…')
     detail=tk.StringVar(value='Getting ready to capture your game.')
     result_text=tk.StringVar(value='')
+    notice_text=tk.StringVar(value='')
     panel=ttk.Frame(root,padding=28);panel.pack(fill='both',expand=True)
     heading=ttk.Frame(panel);heading.pack(fill='x')
     root._brand_mark=root._hxark_icon.subsample(16,16)
@@ -60,8 +101,14 @@ def start(*,smoke_test=False):
     detail_label.pack(anchor='w')
     result_label=ttk.Label(card,textvariable=result_text,style='Card.TLabel',wraplength=440,font=(family,10,'bold'))
     result_label.pack(anchor='w',pady=(12,0))
+    notice_label=ttk.Label(card,textvariable=notice_text,style='Card.TLabel',wraplength=440,font=(family,10,'bold'))
+    notice_label.configure(foreground=theme.DANGER)
+    def show_notice(text):
+        notice_text.set(text)
+        if text:notice_label.pack(anchor='w',pady=(12,0))
+        else:notice_label.pack_forget()
     def resize_card(event):
-        for label in (state_label,detail_label,result_label):label.configure(wraplength=max(180,event.width-42))
+        for label in (state_label,detail_label,result_label,notice_label):label.configure(wraplength=max(180,event.width-42))
     card.bind('<Configure>',resize_card)
     bar=ttk.Frame(panel);bar.pack(fill='x')
     ttk.Label(bar,text=APP_VERSION,style='Muted.TLabel',font=(family,9)).pack(side='left')
@@ -104,15 +151,16 @@ def start(*,smoke_test=False):
                 try:
                     if CATALOG_URL:apply(fetch(CATALOG_URL),default_store(),PUBLIC_KEY)
                 except Exception:pass  # The signed installed profile remains usable offline.
+                from .automatic import recover_sessions
+                try:recover_sessions(captures,dumps,events.put)
+                except OSError:events.put({'state':'library_warning'})
                 supervise(clients,captures,stop,events.put,dumps=dumps)
             except Exception as exc:
                 messages={
                     'unsupported_build':UNSUPPORTED,
                     'update_in_progress':'Another sniffer is already running.',
-                    'insufficient_capture_disk':'Not enough free space for a capture.',
                     'capture_adapter_unavailable':'No capture interface available. Check Wireshark/Npcap.',
-                    'too_many_capture_adapters':'Too many network interfaces for this preview.',
-                    'readonly_process_access_denied':'Windows denied read access to WoW.',
+                    'too_many_capture_adapters':'Too many network adapters. Disable the ones you do not use.',
                 }
                 message=messages.get(str(exc),'Capture unavailable. Check Wireshark/Npcap and the local receipt.')
                 events.put({'state':'error','message':message})
@@ -252,63 +300,42 @@ def start(*,smoke_test=False):
                     detail.set(UNSUPPORTED_UPDATE if update_version and event['message']==UNSUPPORTED else event['message'])
                 elif state=='saved':
                     state_label.configure(foreground=theme.TEXT)
-                    count=event['files'];result_text.set('Last session: '+str(count)+' PKT '+('file' if count==1 else 'files')+' saved.')
-                    if event.get('capture_stats_status') == 'unavailable':
-                        result_text.set(result_text.get()+' Loss counters unavailable.')
+                    show_notice('');result_text.set(session_summary(event))
                     status.set('Capture saved');detail.set('Your files are ready in Open captures.')
                 elif state=='incomplete':
                     state_label.configure(foreground=theme.DANGER)
-                    result_text.set((str(event['files'])+' PKT file(s). Some data needs review.') if event['files'] else 'No PKT saved. Capture needs review.');status.set('Capture needs review')
-                    detail.set('Captured data and diagnostics are kept on this PC.')
-                    limits=('capture_limit','duration_limit','capture_flow_limit','session_archive_limit','owned_connection_limit')
-                    if event.get('reason') in limits or any(code in limits for code in event.get('errors', [])):
-                        detail.set('Capture limit reached. Close WoW before starting another capture.')
-                    elif 'insufficient_capture_disk' in event.get('errors', []):
-                        detail.set('Capture stopped because disk space ran low. '+
-                                   ('Your PKT is saved up to that moment.' if event['files'] else 'Free some space before trying again.'))
-                    elif 'capture_packet_loss' in event.get('errors', []):
-                        detail.set('The capture driver reported dropped packets. Saved files are kept.')
-                    elif 'unsupported_game_connection' in event.get('errors', []):
-                        detail.set('An IPv6 game connection could not be captured. Saved files are kept.')
-                    elif 'truncated_ipv4' in event.get('errors', []):
-                        detail.set('Network capture returned an incomplete packet. Files and diagnostics are kept.')
-                    elif 'unsupported_build' in event.get('errors', []):
-                        detail.set(UNSUPPORTED_UPDATE if update_version else UNSUPPORTED)
-                    elif 'capture_adapter_detached' in event.get('errors', []):
-                        detail.set('The network adapter in use disconnected. '+
-                                   ('Your PKT is saved up to that moment.' if event['files'] else 'Diagnostics are kept on this PC.'))
-                    elif 'ordered_connection_not_captured' in event.get('errors', []):
-                        # Keep the reason in the last-session line: Ready replaces the detail at once.
-                        result_text.set('Last session: '+str(event['files'])+' PKT file(s), '+
-                                        ('world data missing. '+WORLD_TCP if event.get('forever') else 'some game data missing.'))
-                    elif 'multiple_wow_clients' in event.get('errors', []):
-                        detail.set('Open only one WoW client at a time, then restart the sniffer.')
+                    show_notice('');result_text.set(session_summary(event,update_version))
+                    status.set('Capture needs review');detail.set('Captured data and diagnostics are kept on this PC.')
                 elif state=='warning':
-                    messages={'capture_limit_near':'Capture nearing its limit. Close WoW soon to finish this session.',
-                              'idle_adapter_lost':'An unused network adapter disconnected. Recording continues.',
-                              'world_tcp_not_selected':'World data may not be recorded. '+WORLD_TCP,
-                              'world_connection_uses_udp':'World data is not being recorded. '+WORLD_TCP,
-                              'capture_disk_low':'Disk space is running low. Close WoW soon to save this session.',
-                              'unsupported_game_connection':'An IPv6 game connection is outside capture support.'}
-                    result_text.set(messages.get(event.get('code'), 'Capture needs review.'))
+                    code=event.get('code')
+                    if code=='unsupported_build':show_notice(UNSUPPORTED_UPDATE if update_version else UNSUPPORTED)
+                    else:show_notice(WARNINGS.get(code,'Capture needs review.'))
+                elif state=='recovered':
+                    result_text.set('Recovered '+str(event['files'])+' PKT '+('file' if event['files']==1 else 'files')+' from an interrupted session.')
                 elif state=='library_warning':
                     result_text.set('Some older captures need review. Originals remain saved.')
                 else:
                     state_label.configure(foreground=theme.TEXT)
-                    labels={'arming':'Preparing network capture…','waiting':'Ready · waiting for WoW',
+                    if state in ('arming','network_wait'):show_notice('')
+                    labels={'recovering':'Recovering an interrupted session…','unsupported':'This WoW build is not supported yet',
+                            'arming':'Preparing network capture…','waiting':'Ready · waiting for WoW',
                             'awaiting_traffic':'WoW detected · waiting for game packets',
-                            'reconnecting':'Reconnecting network capture…',
                             'network_wait':'Waiting for network…',
                             'recording':'Recording WoW','saving':'Saving PKT…'}
                     status.set(labels.get(state,state))
-                    details={'arming':'Finding your game connection.',
+                    details={'recovering':'Saving packets from a session that was cut short.',
+                             'unsupported':'This session is not recorded. Close WoW to continue.',
+                             'arming':'Finding your game connection.',
                              'waiting':'Open WoW and play. Your PKT saves when you close the game.',
                              'awaiting_traffic':'Waiting for your first game connection.',
                              'recording':'Close WoW when finished. Your PKT saves automatically.',
                              'saving':'Checking and saving your captured packets.',
-                             'reconnecting':'Looking for an available network interface.',
                              'network_wait':'Capture resumes automatically when your network is ready. Open WoW after Ready appears.'}
                     detail.set(details.get(state,''))
+                    if state=='network_wait' and 'insufficient_capture_disk' in event.get('errors',[]):
+                        status.set('Not enough disk space');detail.set('Capture starts automatically after you free some space.')
+                    elif state=='network_wait' and 'client_changed' in event.get('errors',[]):
+                        status.set('WoW is updating');detail.set('Capture starts automatically when the update finishes.')
         except queue.Empty:pass
         folder_button.state(['!disabled'] if not closing and not setting_up and pending_root is None and
                             (not running or phase in ('waiting','network_wait')) else ['disabled'])

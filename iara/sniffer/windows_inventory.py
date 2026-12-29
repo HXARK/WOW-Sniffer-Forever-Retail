@@ -26,8 +26,8 @@ def process_path(k,handle):
     return value.value
 
 
-def find_process(path):
-    """Returns one exact path match; inaccessible unrelated processes are skipped."""
+def find_processes(path):
+    """Return every exact path match; inaccessible unrelated processes are skipped."""
     target=os.path.normcase(str(Path(path).resolve(strict=True)))
     k=_apis();p=C.WinDLL('psapi',use_last_error=True)
     p.EnumProcesses.argtypes=[PTR,U32,C.POINTER(U32)];p.EnumProcesses.restype=C.c_int
@@ -43,6 +43,12 @@ def find_process(path):
             except ValueError:continue
             if os.path.normcase(actual)==target:matches.append(pid)
         finally:k.CloseHandle(handle)
+    return matches
+
+
+def find_process(path):
+    """Return the only exact path match."""
+    matches=find_processes(path)
     if len(matches)!=1:raise ValueError('wow_process_not_unique_or_not_running')
     return matches[0]
 

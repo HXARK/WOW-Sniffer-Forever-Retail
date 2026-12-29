@@ -7,6 +7,8 @@ from dataclasses import dataclass, replace
 import ipaddress
 import struct
 
+from .limits import MAX_PACKETS
+
 
 @dataclass(frozen=True)
 class TCPSegment:
@@ -114,7 +116,7 @@ def _read(stream, size, eof=False):
 
 def iter_tcp(stream, *, max_packets=10000, max_bytes=64*1024*1024):
     """Yield TCP segments; caller must exhaust the iterator to validate the tail."""
-    if type(max_packets) is not int or not 1 <= max_packets <= 1000000:
+    if type(max_packets) is not int or not 1 <= max_packets <= MAX_PACKETS:
         raise ValueError('invalid_packet_limit')
     if type(max_bytes) is not int or not 24 <= max_bytes <= 1024**3:
         raise ValueError('invalid_byte_limit')
