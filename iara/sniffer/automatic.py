@@ -250,7 +250,7 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
                 owner_factory=ProcessOwner, adapters_factory=capture_adapters,
                 archive_factory=SessionArchive, capture=None, export=export_captures,
                 inspect=inspect_build, exit_grace=1.0, seconds=MAX_SECONDS, dumps=None):
-    from .capture_metadata import capture_context
+    from .capture_metadata import capture_context, prefers_tcp
     context = None
     from scripts.sniffer_capture_start import run_capture
     from .updates import update_lock, safe_store, default_store
@@ -371,6 +371,8 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
                     archive = archive_factory(wow, output, verified)
                 if owner.pid is not None and not owner.exited and context is None:
                     context = capture_context(wow)
+                    if is_forever(observation['build']) and prefers_tcp(wow) is False:
+                        warn('world_tcp_not_selected')
                 owned_connections.update(owner.rows)
                 unsupported_connections.update(getattr(owner, 'unsupported_rows', ()))
                 if len(unsupported_connections) > MAX_ADAPTERS * 32:

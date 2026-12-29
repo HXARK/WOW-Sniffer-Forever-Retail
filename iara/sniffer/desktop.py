@@ -286,6 +286,7 @@ def start(*,smoke_test=False):
                 elif state=='warning':
                     messages={'capture_limit_near':'Capture nearing its limit. Close WoW soon to finish this session.',
                               'idle_adapter_lost':'An unused network adapter disconnected. Recording continues.',
+                              'world_tcp_not_selected':'World data may not be recorded. '+WORLD_TCP,
                               'world_connection_uses_udp':'World data is not being recorded. '+WORLD_TCP,
                               'capture_disk_low':'Disk space is running low. Close WoW soon to save this session.',
                               'unsupported_game_connection':'An IPv6 game connection is outside capture support.'}

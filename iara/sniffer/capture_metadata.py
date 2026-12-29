@@ -19,19 +19,33 @@ def validate_metadata(value):
     return {'schema': 1, 'utc_offset_seconds': offset, 'locale': value['locale']}
 
 
-def game_locale(wow):
-    """Read only the textLocale setting; never retain the rest of Config.wtf."""
+def _setting(wow, pattern):
+    """Read one Config.wtf setting; never retain the rest of the file.
+
+    Returns None when the file is unavailable and b'' when the setting is absent.
+    """
     try:
         with (Path(wow).parent/'WTF'/'Config.wtf').open('rb') as stream:
             raw = stream.read(1024*1024+1)
-        if len(raw) <= 1024*1024:
-            matches = re.findall(rb'^\s*SET\s+textLocale\s+"([a-z]{2}[A-Z]{2})"\s*$',
-                                 raw.removeprefix(b'\xef\xbb\xbf'), re.MULTILINE)
-            if matches and matches[-1].decode('ascii') in LOCALES:
-                return matches[-1].decode('ascii'), 'game_config'
     except OSError:
-        pass
+        return None
+    if len(raw) > 1024*1024:
+        return None
+    matches = re.findall(rb'^\s*SET\s+'+pattern+rb'\s*$', raw.removeprefix(b'\xef\xbb\xbf'), re.MULTILINE)
+    return matches[-1] if matches else b''
+
+
+def game_locale(wow):
+    value = _setting(wow, rb'textLocale\s+"([a-z]{2}[A-Z]{2})"')
+    if value and value.decode('ascii') in LOCALES:
+        return value.decode('ascii'), 'game_config'
     return 'enUS', 'fallback'
+
+
+def prefers_tcp(wow):
+    """Whether WoW is set to use TCP for the world; None when it cannot be read."""
+    value = _setting(wow, rb'(?i:userTCPSelection)\s+"([^"\r\n]{0,16})"')
+    return None if value is None else value == b'1'
 
 
 def capture_context(wow):
