@@ -23,13 +23,12 @@ UNSUPPORTED_UPDATE='This WoW build needs a newer sniffer. Click Download to get 
 RELEASE_CHECK_MS=6*60*60*1000
 WORLD_TCP='In WoW chat, type /console userTCPSelection 1, then restart WoW.'
 TCP_TEXTS={
-    'offer':'Forever needs TCP to record creatures, objects and movement.',
-    'pending':'Close WoW. TCP turns on as soon as it closes.',
-    'done':'TCP is set. Open Forever and enter the world; the next session confirms it. '
-           'To undo, type /console userTCPSelection 0 in WoW chat.',
-    'confirmed':'Confirmed: the world was recorded with TCP.',
-    'unconfirmed':'TCP is set, but world data is still missing. Please report it on Discord.',
-    'failed':'Could not change the WoW setting. '+WORLD_TCP,
+    'offer':'TCP is off.',
+    'pending':'Close WoW to turn on TCP.',
+    'done':'TCP is set. Open WoW.',
+    'confirmed':'TCP is on.',
+    'unconfirmed':'TCP is set, but world data is still missing.',
+    'failed':'TCP could not be turned on.',
 }
 LIMITS=('capture_limit','duration_limit','capture_flow_limit','session_archive_limit','owned_connection_limit')
 # The first matching reason is shown with the last session.
@@ -120,9 +119,9 @@ def start(*,smoke_test=False):
         else:notice_label.pack_forget()
     tcp_state=None;tcp_text=tk.StringVar(value='')
     tcp_bar=ttk.Frame(card,style='CardRow.TFrame')
-    tcp_button=ttk.Button(tcp_bar,text='Turn on TCP',style='Primary.TButton')
+    tcp_button=ttk.Button(tcp_bar,text='Turn on TCP',style='CardSmall.TButton')
     tcp_button.pack(side='right',padx=(12,0))
-    tcp_label=ttk.Label(tcp_bar,textvariable=tcp_text,style='Card.TLabel',wraplength=300)
+    tcp_label=ttk.Label(tcp_bar,textvariable=tcp_text,style='CardMuted.TLabel',wraplength=300)
     tcp_label.pack(side='left',fill='x',expand=True)
     def show_tcp(state):
         nonlocal tcp_state
@@ -358,7 +357,7 @@ def start(*,smoke_test=False):
                     status.set('Capture saved');detail.set('Your files are ready in Open captures.')
                 elif state=='incomplete':
                     state_label.configure(foreground=theme.DANGER)
-                    offer_tcp();confirm_tcp(event);show_notice('');result_text.set(session_summary(event,update_version,tcp_help=not tcp_state))
+                    offer_tcp();confirm_tcp(event);show_notice('');result_text.set(session_summary(event,update_version,tcp_help=tcp_state in (None,'failed')))
                     status.set('Capture needs review');detail.set('Captured data and diagnostics are kept on this PC.')
                 elif state=='warning':
                     code=event.get('code')
@@ -366,7 +365,7 @@ def start(*,smoke_test=False):
                     if code=='unsupported_build':show_notice(UNSUPPORTED_UPDATE if update_version else UNSUPPORTED)
                     else:
                         text=WARNINGS.get(code,'Capture needs review.')
-                        if code=='world_connection_uses_udp' and not tcp_state:text+=' '+WORLD_TCP
+                        if code=='world_connection_uses_udp' and tcp_state in (None,'failed'):text+=' '+WORLD_TCP
                         show_notice(text)
                 elif state=='recovered':
                     result_text.set('Recovered '+str(event['files'])+' PKT '+('file' if event['files']==1 else 'files')+' from an interrupted session.')

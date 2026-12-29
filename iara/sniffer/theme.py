@@ -69,6 +69,8 @@ def apply(root):
     style.map('Primary.TButton', background=[('pressed', '#cacaca'), ('active', '#dedede')],
               foreground=[('disabled', MUTED), ('!disabled', BG)],
               bordercolor=[('active', '#dedede'), ('!active', TEXT)])
+    style.configure('CardSmall.TButton', foreground=MUTED, font=(family, 9), padding=(10, 4))
+    style.map('CardSmall.TButton', foreground=[('active', TEXT)])
     style.configure('Ghost.TButton', background=BG, borderwidth=0,
                     bordercolor=BG, lightcolor=BG, darkcolor=BG, foreground=MUTED, padding=(10, 7))
     style.map('Ghost.TButton', background=[('active', HOVER)], foreground=[('active', TEXT)])
