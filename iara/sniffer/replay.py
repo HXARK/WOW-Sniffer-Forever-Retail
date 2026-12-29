@@ -21,7 +21,12 @@ def _endpoint(value):
 
 def replay(source, destination, *, profile, client, server, keys, encrypted_from,
            max_packets=1000000, max_bytes=1024**3, validate_output=None, process_exited=False,
-           metadata=None, connection_index=0):
+           metadata=None, connection_index=0, interrupted=False):
+    """Export authenticated messages from one captured connection.
+
+    interrupted accepts a capture cut off by a lost adapter: each direction keeps
+    the messages before the cut and the receipt never claims complete transport.
+    """
     from .capture_metadata import validate_metadata
     metadata = validate_metadata(metadata) if metadata is not None else None
     if type(connection_index) is not int or not 0 <= connection_index < 2**31:
@@ -49,7 +54,7 @@ def replay(source, destination, *, profile, client, server, keys, encrypted_from
                 raise ValueError('timestamp_out_of_range')
             if packet.flags & 4:
                 reset_seen=True
-                if not process_exited:raise ValueError('connection_reset')
+                if not process_exited and not interrupted:raise ValueError('connection_reset')
             if packet.flags & 2:
                 sequence=(packet.sequence+1)%(2**32)
                 if direction in starts:
@@ -68,8 +73,12 @@ def replay(source, destination, *, profile, client, server, keys, encrypted_from
                 if direction in ends and ends[direction]!=end:raise ValueError('conflicting_fin')
                 ends[direction]=end
         if writer is None:raise ValueError('selected_connection_not_found')
+        undecoded=0
         for direction in ('client','server'):
             if direction not in streams:raise ValueError('missing_direction')
+            if interrupted and ends.get(direction)!=streams[direction].next_sequence:
+                undecoded+=streams[direction].buffered_bytes+codecs[direction].framer.buffered_bytes
+                continue
             streams[direction].finish()
             if ends.get(direction)!=streams[direction].next_sequence and not process_exited:
                 raise ValueError('connection_not_fully_captured')
@@ -81,9 +90,11 @@ def replay(source, destination, *, profile, client, server, keys, encrypted_from
             writer.stream.flush()
             validate_output(writer.partial, writer.records)
         receipt=writer.commit()
+        closed=all(ends.get(d)==streams[d].next_sequence for d in streams)
         receipt.update({'selected_tcp_packets':selected,'world_frames':sum(c.frames for c in codecs.values()),
-                        'transport_complete':not reset_seen and all(ends.get(d)==streams[d].next_sequence for d in streams),
-                        'termination_basis':'process_exit' if process_exited else 'tcp_fin',
+                        'transport_complete':not reset_seen and closed,
+                        'termination_basis':'process_exit' if process_exited else 'tcp_fin' if closed else 'capture_interrupted',
+                        'undecoded_bytes':undecoded,
                         'frames_by_direction':{d:c.frames for d,c in codecs.items()},
                         'authenticated_frames':sum(max(0,c.frames-encrypted_from[d]) for d,c in codecs.items()),
                         'build':profile.build,'profile_evidence':profile.evidence,

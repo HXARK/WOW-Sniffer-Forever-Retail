@@ -56,7 +56,9 @@ def receipt_data(item, session, observation, context):
     if value['sessionComplete'] and (value['uncapturedConnections'] or value['sessionErrorCount'] or
                                      value['unsupportedConnections'] or dropped):
         raise ValueError('inconsistent_quality_claim')
-    if value['terminationBasis'] not in ('process_exit', 'tcp_fin') or value['timeBasis'] != 'packet_completing_message':
+    if value['terminationBasis'] == 'capture_interrupted' and (value['sessionComplete'] or value['transportComplete']):
+        raise ValueError('inconsistent_quality_claim')
+    if value['terminationBasis'] not in ('process_exit', 'tcp_fin', 'capture_interrupted') or value['timeBasis'] != 'packet_completing_message':
         raise ValueError('invalid_quality_basis')
     from .capture_metadata import LOCALES
     if value['locale'] not in LOCALES or value['localeSource'] not in ('game_config', 'fallback', 'unknown'):

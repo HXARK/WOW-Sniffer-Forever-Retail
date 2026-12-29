@@ -173,7 +173,8 @@ class SessionArchive:
         self.last_error = None
 
 
-def export_captures(output, adapter_outputs, secrets, *, process_exited, dumps=None, metadata=None):
+def export_captures(output, adapter_outputs, secrets, *, process_exited, dumps=None, metadata=None,
+                    interrupted=False):
     """Try session snapshots and export validated PKT candidates."""
     from scripts.sniffer_decode_session import decode
     results = []
@@ -206,7 +207,8 @@ def export_captures(output, adapter_outputs, secrets, *, process_exited, dumps=N
                 try:
                     receipt = decode(source_dir / flow['file'], temporary, secret, flows_path, index,
                                      process_exited=process_exited, max_bytes=MAX_BYTES, max_packets=MAX_PACKETS,
-                                     metadata=metadata, connection_index=number)
+                                     metadata=metadata, connection_index=number,
+                                     interrupted=interrupted)
                 except (ValueError, OSError, TypeError, KeyError, IndexError) as exc:
                     if type(exc) is ValueError and str(exc) in {
                         'unsupported_authentication_layout','unsupported_challenge_layout',
@@ -275,6 +277,7 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
     session_dumps = Path(dumps)/output.name if dumps is not None else None
     halt = threading.Event()
     workers, folders, ready, errors, receipts = [], [], set(), [], {}
+    idle_lost = set()
     progress = {}
     owned_connections = set()
     unsupported_connections = set()
@@ -288,6 +291,25 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
         if code not in warnings:
             warnings.add(code)
             emit('warning', code=code)
+    def release_idle_adapters():
+        """Stop tracking lost adapters that carried no game traffic.
+
+        The remaining collectors keep recording. A game connection that was only
+        on the lost adapter is still reported as an uncaptured connection.
+        """
+        if owner.pid is None:
+            return  # Before the game, a detach rearms every current adapter.
+        with mutex:
+            failed_adapters = {e.get('adapter') for e in errors}
+            if not set(range(len(adapters))) - idle_lost - failed_adapters:
+                return
+            idle = [e for e in errors if e['code'] == 'capture_adapter_detached' and e['adapter'] in ready
+                    and receipts.get(e['adapter'], {}).get('persisted_packets') == 0]
+            for error in idle:
+                errors.remove(error)
+                idle_lost.add(error['adapter'])
+        if idle:
+            warn('idle_adapter_lost')
     def worker(index, local, interface, folder):
         def armed():
             with mutex:
@@ -304,9 +326,8 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
             safe = {'capture_limit', 'capture_flow_limit', 'capture_quarantine_full', 'capture_not_ready',
                     'capture_tuple_reused', 'capture_process_failed', 'truncated_ipv4', 'truncated_tcp',
                     'fragmented_ipv4','truncated_pcap','capture_reader_failed','capture_adapter_detached'}
-            with mutex:
-                errors.append({'adapter': index, 'code': str(exc) if str(exc) in safe else 'adapter_capture_failed'})
             # Preserve bounded technical counters on a failed collector too.
+            # Record them first: they decide whether the lost adapter was in use.
             try:
                 failed_receipt = json.loads((folder/'receipt.json').read_text())
                 receipts[index] = {key: value for key, value in failed_receipt.items()
@@ -314,6 +335,8 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
                                               'matching_owner_observations'} and type(value) is int and value >= 0}
             except (OSError, ValueError, AttributeError):
                 pass
+            with mutex:
+                errors.append({'adapter': index, 'code': str(exc) if str(exc) in safe else 'adapter_capture_failed'})
     with update_lock(safe_store(default_store())):
         owner = owner_factory(wow if len(clients) == 1 else tuple(clients))
         try:
@@ -345,6 +368,7 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
                     raise ValueError('owned_connection_limit')
                 if len(owned_connections) > MAX_ADAPTERS * 32:
                     raise ValueError('owned_connection_limit')
+                release_idle_adapters()
                 now = time.monotonic()
                 with mutex:
                     armed_count = len(ready)
@@ -382,7 +406,7 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
                 if failed:
                     reason = 'adapter_error'
                     break
-                if not all(t.is_alive() for t in workers):
+                if not all(t.is_alive() for i, t in enumerate(workers) if i not in idle_lost):
                     reason = 'capture_limit'
                     break
                 if session_started is not None and now-session_started >= seconds:
@@ -414,11 +438,16 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
                     errors.append({'code': 'capture_metadata_save_failed'})
         if any(t.is_alive() for t in workers):
             raise ValueError('capture_shutdown_incomplete')
+        if reason == 'process_exited':
+            release_idle_adapters()  # An adapter may detach while collectors close.
         emit('saving')
         secrets = archive.paths if archive is not None else []
         try:
             options = {'dumps': session_dumps} if session_dumps is not None else {}
             if context is not None:options['metadata'] = context
+            # A lost recording adapter still leaves valid packets before the cut.
+            if reason == 'adapter_error' and all(e['code'] == 'capture_adapter_detached' for e in errors):
+                options['interrupted'] = True
             results = export(output, folders, secrets, process_exited=reason == 'process_exited', **options)
         except Exception:
             errors.append({'code':'export_failed'})
@@ -437,11 +466,15 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
                 # Treat missing or invalid collector records as incomplete capture.
                 continue
         missing_connections = len(owned_connections - captured_connections)
-        stats_complete = len(receipts) == len(adapters) and all(
+        # A lost idle adapter has no counters. Ignore it only when every game
+        # connection was captured by another adapter.
+        measured = [receipts.get(i, {}) for i in range(len(adapters))
+                    if missing_connections or i not in idle_lost]
+        stats_complete = all(
             r.get('capture_stats_status') == 'complete' and
             type(r.get('capture_dropped_packets')) is int and r['capture_dropped_packets'] >= 0
-            for r in receipts.values())
-        dropped = sum(r['capture_dropped_packets'] for r in receipts.values()) if stats_complete else None
+            for r in measured)
+        dropped = sum(r['capture_dropped_packets'] for r in measured) if stats_complete else None
         if any(r.get('capture_stop_forced') for r in receipts.values()):
             errors.append({'code': 'capture_shutdown_forced'})
         if any(r.get('capture_dropped_packets', 0) for r in receipts.values()):
