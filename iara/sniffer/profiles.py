@@ -25,6 +25,11 @@ class HandshakeOpcodes:
     # Optional empty client frame sent between the login message and the ack.
     after_auth: int | None = None
 
+    @property
+    def connect_to(self):
+        """Server order to open another game connection (same group as the challenge)."""
+        return self.challenge & 0xffff0000 | 8
+
 
 @dataclass(frozen=True)
 class BuildProfile:
@@ -191,3 +196,8 @@ def select_profile(build, *, experimental=False, image_sha256=None):
     if image_sha256 is not None and image_sha256 != profile.image_sha256:
         raise ValueError('client_fingerprint_mismatch')
     return profile
+
+
+def is_forever(build):
+    profile = active_profiles().get(build)
+    return profile is not None and profile.version.startswith('1.60.')

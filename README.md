@@ -22,6 +22,10 @@ to stay open. Select `Wow.exe` if requested.
 Retail and Forever are detected in the same Battle.net installation folder.
 Open one game client at a time. You can leave the sniffer open between sessions.
 
+**Forever:** recent builds send world data over UDP, which the sniffer does not
+capture. Type `/console userTCPSelection 1` once in WoW chat and restart WoW to use
+TCP. Use `0` to undo it. The app warns you when world data is missing.
+
 ## Captures
 
 Use **Change folder** before opening WoW to choose where files are saved.

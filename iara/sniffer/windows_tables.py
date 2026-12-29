@@ -34,6 +34,23 @@ def parse_tcp6_table(data, pid, *, connecting=False):
     return result
 
 
+def parse_udp6_wildcard(data, pid):
+    """Local ports of owned UDP sockets bound to every address (IPv4 and IPv6)."""
+    if type(data) is not bytes or not 4 <= len(data) <= 16 * 1024 * 1024:
+        raise ValueError('E_DATA_LENGTH')
+    if type(pid) is not int or not 1 <= pid <= 0xffffffff:
+        raise ValueError('E_PID')
+    count = struct.unpack_from('<I', data)[0]
+    if count > 65536 or len(data) < 4 + 28 * count:
+        raise ValueError('E_TRUNCATED')
+    ports = set()
+    for offset in range(4, 4 + 28 * count, 28):
+        port = int.from_bytes(data[offset+20:offset+22], 'big')
+        if struct.unpack_from('<I', data, offset + 24)[0] == pid and data[offset:offset+16] == bytes(16) and port:
+            ports.add(port)
+    return sorted(ports)
+
+
 def parse_tcp_table(data, pid, *, connecting=False):
     """Parse established IPv4 TCP rows owned by exactly the requested PID."""
     if type(data) is not bytes:

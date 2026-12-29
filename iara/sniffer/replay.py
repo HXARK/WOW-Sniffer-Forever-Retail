@@ -37,6 +37,7 @@ def replay(source, destination, *, profile, client, server, keys, encrypted_from
     codecs={d:DirectionDecoder(profile,d,encrypted_from=encrypted_from[d],key=keys[d])
             for d in ('client','server')}
     streams={};starts={};ends={};writer=None;started=None;selected=0;reset_seen=False
+    ordered=continued=0
     try:
         for packet in iter_tcp(source,max_packets=max_packets,max_bytes=max_bytes):
             pair=((packet.source,packet.source_port),(packet.destination,packet.destination_port))
@@ -69,6 +70,8 @@ def replay(source, destination, *, profile, client, server, keys, encrypted_from
                 for opcode,payload in codecs[direction].feed(contiguous):
                     options = {'timestamp_ns': packet.timestamp_ns} if metadata else {}
                     writer.append(direction,connection_index,ticks,opcode,payload,**options)
+                    ordered+=direction=='server' and opcode==profile.handshake.connect_to
+                    continued+=direction=='client' and opcode==profile.handshake.auth_continued
             if packet.flags & 1:
                 end=(sequence+len(packet.payload))%(2**32)
                 if direction in ends and ends[direction]!=end:raise ValueError('conflicting_fin')
@@ -96,6 +99,7 @@ def replay(source, destination, *, profile, client, server, keys, encrypted_from
                         'transport_complete':not reset_seen and closed,
                         'termination_basis':'process_exit' if process_exited else 'tcp_fin' if closed else 'capture_interrupted',
                         'undecoded_bytes':undecoded,
+                        'connections_ordered':ordered,'continued_connection':bool(continued),
                         'frames_by_direction':{d:c.frames for d,c in codecs.items()},
                         'authenticated_frames':sum(max(0,c.frames-encrypted_from[d]) for d,c in codecs.items()),
                         'build':profile.build,'profile_evidence':profile.evidence,

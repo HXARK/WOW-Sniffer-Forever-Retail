@@ -19,6 +19,7 @@ from .releases import check as check_release, DOWNLOAD_PAGE
 UNSUPPORTED='This WoW build needs a compatibility update.'
 UNSUPPORTED_UPDATE='This WoW build needs a newer sniffer. Click Download to get it.'
 RELEASE_CHECK_MS=6*60*60*1000
+WORLD_TCP='In WoW chat, type /console userTCPSelection 1, then restart WoW.'
 
 
 def start(*,smoke_test=False):
@@ -276,11 +277,16 @@ def start(*,smoke_test=False):
                     elif 'capture_adapter_detached' in event.get('errors', []):
                         detail.set('The network adapter in use disconnected. '+
                                    ('Your PKT is saved up to that moment.' if event['files'] else 'Diagnostics are kept on this PC.'))
+                    elif 'ordered_connection_not_captured' in event.get('errors', []):
+                        # Keep the reason in the last-session line: Ready replaces the detail at once.
+                        result_text.set('Last session: '+str(event['files'])+' PKT file(s), '+
+                                        ('world data missing. '+WORLD_TCP if event.get('forever') else 'some game data missing.'))
                     elif 'multiple_wow_clients' in event.get('errors', []):
                         detail.set('Open only one WoW client at a time, then restart the sniffer.')
                 elif state=='warning':
                     messages={'capture_limit_near':'Capture nearing its limit. Close WoW soon to finish this session.',
                               'idle_adapter_lost':'An unused network adapter disconnected. Recording continues.',
+                              'world_connection_uses_udp':'World data is not being recorded. '+WORLD_TCP,
                               'capture_disk_low':'Disk space is running low. Close WoW soon to save this session.',
                               'unsupported_game_connection':'An IPv6 game connection is outside capture support.'}
                     result_text.set(messages.get(event.get('code'), 'Capture needs review.'))

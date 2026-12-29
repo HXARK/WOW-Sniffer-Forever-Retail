@@ -17,10 +17,11 @@ import threading
 import time
 import uuid
 
-from .windows_inventory import _apis, U32, PTR, find_process, process_path, tcp_rows, adapter_addresses
+from .windows_inventory import _apis, U32, PTR, find_process, process_path, tcp_rows, udp_wildcard_ports, adapter_addresses
 from .windows_session import snapshot
 from .local_secrets import protect
 from .maintenance import inspect_build
+from .profiles import is_forever
 
 MAX_SECONDS = 12 * 60 * 60
 MAX_BYTES = 1024**3
@@ -47,6 +48,7 @@ class ProcessOwner:
         self.unsupported_rows = ()
         self.ipv6_inventory_complete = True
         self.next_ipv6 = 0
+        self.udp_world = False
 
     def poll(self):
         if self.exited:
@@ -103,6 +105,11 @@ class ProcessOwner:
                     if r['server'][1] == 3724 and not ipaddress.ip_address(r['server'][0]).is_loopback)
             except (ValueError, OSError):
                 self.ipv6_inventory_complete = False
+            try:
+                # Forever opens this socket when the world connection uses UDP.
+                self.udp_world = self.udp_world or bool(rows and udp_wildcard_ports(self.pid))
+            except (ValueError, OSError):
+                pass  # Only an early hint. The saved session is checked separately.
             self.next_ipv6 = time.monotonic() + 1
         # Discard rows if the process exited during the table read.
         if not self.k.GetExitCodeProcess(self.handle, C.byref(code)):
@@ -383,6 +390,8 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
                         v.get('tracked_connections', 0) >= 25 for v in progress.values())
                 if not owner.exited:
                     if unsupported_connections:warn('unsupported_game_connection')
+                    if getattr(owner, 'udp_world', False) and is_forever(observation['build']):
+                        warn('world_connection_uses_udp')
                     if (near_limit or (archive is not None and len(archive.paths) >= 25) or
                         (session_started is not None and now-session_started >= seconds*.9)):
                         warn('capture_limit_near')
@@ -470,10 +479,16 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
                 # Treat missing or invalid collector records as incomplete capture.
                 continue
         missing_connections = len(owned_connections - captured_connections)
+        # The server orders every connection after the first one. An order without
+        # a recorded connection means game data travelled where we do not capture.
+        decoded = [r['receipt'] for r in results if r.get('ok') and 'receipt' in r]
+        missing_orders = max(0, sum(r.get('connections_ordered', 0) for r in decoded)
+                             - sum(r.get('continued_connection', False) for r in decoded)
+                             - (len(results) - len(decoded)) - missing_connections)
         # A lost idle adapter has no counters. Ignore it only when every game
         # connection was captured by another adapter.
         measured = [receipts.get(i, {}) for i in range(len(adapters))
-                    if missing_connections or i not in idle_lost]
+                    if missing_connections or missing_orders or i not in idle_lost]
         stats_complete = all(
             r.get('capture_stats_status') == 'complete' and
             type(r.get('capture_dropped_packets')) is int and r['capture_dropped_packets'] >= 0
@@ -491,6 +506,8 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
             errors.append({'code': reason})
         if missing_connections:
             errors.append({'code': 'owned_game_flow_not_captured', 'count': missing_connections})
+        if missing_orders:
+            errors.append({'code': 'ordered_connection_not_captured', 'count': missing_orders})
         if reason == 'process_exited' and not results and not errors:
             if not totals['candidate_packets']:
                 code = 'no_game_packets'
@@ -507,7 +524,7 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
                   'errors': errors, 'adapter_count': len(adapters), 'uploaded': False,
                   'session_snapshots': len(secrets), 'capture_counts': totals,
                   'observed_owned_connections': len(owned_connections),
-                  'uncaptured_owned_connections': missing_connections,
+                  'uncaptured_owned_connections': missing_connections + missing_orders,
                   'unsupported_game_connections': len(unsupported_connections),
                   'capture_stats_status': 'complete' if stats_complete else 'unavailable',
                   'capture_dropped_packets': dropped,
@@ -528,6 +545,6 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
         with (output / 'result.json').open('x') as f:
             json.dump(result, f, indent=2)
         emit('network_wait' if retry_before_game else 'saved' if result['complete'] else 'incomplete',
-             files=sum(r['ok'] for r in results), reason=reason,
+             files=sum(r['ok'] for r in results), reason=reason, forever=is_forever(observation['build']),
              capture_stats_status=result['capture_stats_status'], errors=[e['code'] for e in errors])
         return result
