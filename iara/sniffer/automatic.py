@@ -579,6 +579,10 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
         missing_orders = max(0, sum(r.get('connections_ordered', 0) for r in decoded)
                              - sum(r.get('continued_connection', False) for r in decoded)
                              - (len(results) - len(decoded)) - missing_connections)
+        # Entering the world adds orders on the second connection. All of them recorded
+        # means the world connection was captured too.
+        world_recorded = (not missing_orders and not missing_connections and
+                          any(r.get('connections_ordered') and r.get('continued_connection') for r in decoded))
         # A lost idle adapter has no counters. Ignore it only when every game
         # connection was captured by another adapter.
         measured = [receipts.get(i, {}) for i in range(len(adapters))
@@ -640,6 +644,6 @@ def run_session(wow, captures, stop, notify=lambda value: None, *,
         with (output / 'result.json').open('x') as f:
             json.dump(result, f, indent=2)
         emit('network_wait' if retry_before_game else 'saved' if result['complete'] else 'incomplete',
-             files=sum(r['ok'] for r in results), records=sum(r.get('records', 0) for r in decoded), reason=reason, forever=is_forever(observation['build']),
+             files=sum(r['ok'] for r in results), records=sum(r.get('records', 0) for r in decoded), reason=reason, forever=is_forever(observation['build']), world_recorded=world_recorded,
              capture_stats_status=result['capture_stats_status'], errors=[e['code'] for e in errors])
         return result

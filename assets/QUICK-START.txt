@@ -4,7 +4,8 @@ Open the sniffer. Wait for Ready. Open WoW and play.
 Close WoW to save. Open captures shows your PKTs.
 Retail and Forever are detected in the same Battle.net folder. Open one at a time.
 
-Forever only, once: type /console userTCPSelection 1 in WoW chat, then restart WoW.
+Forever only, once: click Turn on TCP if the app shows it, and close WoW if it is open.
+You can also type /console userTCPSelection 1 in WoW chat, then restart WoW.
 Without it, creatures, objects and movement are not recorded.
 
 First run: select Wow.exe if requested. Use Install capture support if needed

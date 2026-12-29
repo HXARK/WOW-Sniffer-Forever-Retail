@@ -1,7 +1,10 @@
 """Automatic capture-time context for PKT metadata."""
 from datetime import datetime
+import os
 from pathlib import Path
 import re
+import shutil
+import tempfile
 import time
 
 LOCALES = frozenset(('enUS', 'enGB', 'deDE', 'esES', 'esMX', 'frFR', 'itIT',
@@ -46,6 +49,49 @@ def prefers_tcp(wow):
     """Whether WoW is set to use TCP for the world; None when it cannot be read."""
     value = _setting(wow, rb'(?i:userTCPSelection)\s+"([^"\r\n]{0,16})"')
     return None if value is None else value == b'1'
+
+
+def forever_without_tcp(clients):
+    """Return the Forever client whose settings are known to lack the TCP option."""
+    return next((Path(wow) for wow in clients
+                 if Path(wow).parent.name.lower() == '_forever_' and prefers_tcp(wow) is False), None)
+
+
+def enable_tcp(wow):
+    """Set userTCPSelection to 1 in Config.wtf, only after the user asks for it.
+
+    WoW must be closed because it rewrites this file on exit. Every other byte is
+    preserved and the previous file stays beside it as Config.wtf.hxark-backup.
+    To undo, change only this setting: the copy would also revert newer settings.
+    """
+    config = Path(wow).parent/'WTF'/'Config.wtf'
+    info = config.lstat()
+    if config.is_symlink() or getattr(info, 'st_file_attributes', 0) & 0x400 or not 0 < info.st_size <= 1024*1024:
+        raise ValueError('game_config_unavailable')
+    raw = config.read_bytes()
+    line = b'SET userTCPSelection "1"'
+    setting = rb'(?im)^[ \t]*SET[ \t]+userTCPSelection[ \t]+"[^"\r\n]*"[ \t]*(\r?\n|\r?\Z)'
+    found = re.search(setting, raw)
+    if found:
+        # Replace the first line and drop repeated ones.
+        changed = raw[:found.start()] + line + found[1] + re.sub(setting, b'', raw[found.end():])
+    else:
+        newline = b'\r\n' if b'\r\n' in raw or b'\n' not in raw else b'\n'
+        changed = raw + (b'' if raw.endswith(b'\n') else newline) + line + newline
+    shutil.copyfile(config, config.with_name('Config.wtf.hxark-backup'))
+    fd, name = tempfile.mkstemp(prefix='Config-', suffix='.tmp', dir=config.parent)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(changed)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if config.read_bytes() != raw:
+            raise ValueError('game_config_changed')
+        os.replace(name, config)
+    finally:
+        Path(name).unlink(missing_ok=True)
+    if prefers_tcp(wow) is not True:
+        raise ValueError('game_config_not_saved')
 
 
 def capture_context(wow):

@@ -23,8 +23,14 @@ Retail and Forever are detected in the same Battle.net installation folder.
 Open one game client at a time. You can leave the sniffer open between sessions.
 
 **Forever:** recent builds send world data over UDP, which the sniffer does not
-capture. Type `/console userTCPSelection 1` once in WoW chat and restart WoW to use
-TCP. Use `0` to undo it. The app warns you when world data is missing.
+capture. If the app shows **Turn on TCP**, click it once and close WoW if it is open.
+The app adds `userTCPSelection "1"` to Forever's `WTF\Config.wtf` and keeps a copy
+as `Config.wtf.hxark-backup`. It never changes this file without your click, and
+confirms the change after the next session that contains the world.
+You can also type `/console userTCPSelection 1` in WoW chat and restart WoW.
+To undo it, type `/console userTCPSelection 0`. Do not restore the whole copy: that
+would also revert other settings you changed since. The app warns you when world
+data is missing.
 
 ## Captures
 

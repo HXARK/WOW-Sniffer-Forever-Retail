@@ -55,6 +55,7 @@ def apply(root):
     style.configure('Muted.TLabel', foreground=MUTED)
     style.configure('Card.TFrame', background=SURFACE, bordercolor=BORDER,
                     lightcolor=BORDER, darkcolor=BORDER, borderwidth=1, relief='solid')
+    style.configure('CardRow.TFrame', background=SURFACE, borderwidth=0, relief='flat')
     style.configure('Card.TLabel', background=SURFACE, foreground=TEXT)
     style.configure('CardMuted.TLabel', background=SURFACE, foreground=MUTED)
     style.configure('TButton', background=SURFACE, foreground=TEXT,

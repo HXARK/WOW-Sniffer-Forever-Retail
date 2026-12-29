@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import queue
 import threading
+import time
 import tkinter as tk
 from tkinter import ttk,filedialog
 import webbrowser
@@ -13,6 +14,7 @@ from . import theme
 from . import storage
 from .capture_files import capture_destination
 from .capture_library import migrate_legacy
+from .capture_metadata import enable_tcp, forever_without_tcp
 from .prerequisites import inspect_support, download_installer, launch_installer, setup_failure
 from .releases import check as check_release, DOWNLOAD_PAGE
 
@@ -20,6 +22,15 @@ UNSUPPORTED='This WoW build needs a compatibility update.'
 UNSUPPORTED_UPDATE='This WoW build needs a newer sniffer. Click Download to get it.'
 RELEASE_CHECK_MS=6*60*60*1000
 WORLD_TCP='In WoW chat, type /console userTCPSelection 1, then restart WoW.'
+TCP_TEXTS={
+    'offer':'Forever needs TCP to record creatures, objects and movement.',
+    'pending':'Close WoW. TCP turns on as soon as it closes.',
+    'done':'TCP is set. Open Forever and enter the world; the next session confirms it. '
+           'To undo, type /console userTCPSelection 0 in WoW chat.',
+    'confirmed':'Confirmed: the world was recorded with TCP.',
+    'unconfirmed':'TCP is set, but world data is still missing. Please report it on Discord.',
+    'failed':'Could not change the WoW setting. '+WORLD_TCP,
+}
 LIMITS=('capture_limit','duration_limit','capture_flow_limit','session_archive_limit','owned_connection_limit')
 # The first matching reason is shown with the last session.
 REASONS=(
@@ -40,14 +51,14 @@ WARNINGS={
     'game_already_open':'WoW was already open. Restart WoW to record everything.',
     'multiple_wow_clients':'Open only one WoW client. Recording starts when one remains.',
     'readonly_process_access_denied':'Windows denied access to WoW. Run the sniffer as administrator.',
-    'world_tcp_not_selected':'World data may not be recorded. '+WORLD_TCP,
-    'world_connection_uses_udp':'World data is not being recorded. '+WORLD_TCP,
+    'world_tcp_not_selected':'World data may not be recorded.',
+    'world_connection_uses_udp':'World data is not being recorded.',
     'capture_disk_low':'Disk space is running low. Close WoW soon to save this session.',
     'unsupported_game_connection':"An IPv6 connection is not recorded. Turn off IPv6 in WoW's network options.",
 }
 
 
-def session_summary(event,update_version=None):
+def session_summary(event,update_version=None,tcp_help=True):
     """Describe a finished session; the text stays visible while waiting for WoW."""
     count,errors=event['files'],event.get('errors',[])
     text='Last session: '+(f"{count} PKT {'file' if count==1 else 'files'} saved" if count else 'no PKT saved')
@@ -56,7 +67,7 @@ def session_summary(event,update_version=None):
     if event['state']=='saved':
         return text+(' Loss counters unavailable.' if event.get('capture_stats_status')=='unavailable' else '')
     if 'unsupported_build' in errors:return text+' '+(UNSUPPORTED_UPDATE if update_version else UNSUPPORTED)
-    if 'ordered_connection_not_captured' in errors and event.get('forever'):return text+' World data is missing. '+WORLD_TCP
+    if 'ordered_connection_not_captured' in errors and event.get('forever'):return text+' World data is missing.'+(' '+WORLD_TCP if tcp_help else '')
     for codes,reason in REASONS:
         if any(code in codes for code in (*errors,event.get('reason'))):return text+' '+reason
     return text+' Some data needs review.'
@@ -107,7 +118,48 @@ def start(*,smoke_test=False):
         notice_text.set(text)
         if text:notice_label.pack(anchor='w',pady=(12,0))
         else:notice_label.pack_forget()
+    tcp_state=None;tcp_text=tk.StringVar(value='')
+    tcp_bar=ttk.Frame(card,style='CardRow.TFrame')
+    tcp_button=ttk.Button(tcp_bar,text='Turn on TCP',style='Primary.TButton')
+    tcp_button.pack(side='right',padx=(12,0))
+    tcp_label=ttk.Label(tcp_bar,textvariable=tcp_text,style='Card.TLabel',wraplength=300)
+    tcp_label.pack(side='left',fill='x',expand=True)
+    def show_tcp(state):
+        nonlocal tcp_state
+        tcp_state=state;tcp_text.set(TCP_TEXTS.get(state,''))
+        if state:tcp_bar.pack(fill='x',pady=(14,0))
+        else:tcp_bar.pack_forget()
+        if state in ('offer','failed'):tcp_button.pack(side='right',padx=(12,0))
+        else:tcp_button.pack_forget()
+    def offer_tcp():
+        """Show the button only when the settings of an installed Forever client lack TCP."""
+        if tcp_state in ('pending','failed'):return
+        if forever_without_tcp(candidates(wow)):show_tcp('offer')
+        elif tcp_state=='offer':show_tcp(None)
+    def confirm_tcp(event):
+        """Report success only after a session that really contains the world connection."""
+        if tcp_state not in ('done','unconfirmed') or not event.get('forever'):return
+        if event.get('world_recorded'):show_tcp('confirmed')
+        elif 'ordered_connection_not_captured' in event.get('errors',[]):
+            show_tcp('offer' if forever_without_tcp(candidates(wow)) else 'unconfirmed')
+    def turn_on_tcp():
+        target=forever_without_tcp(candidates(wow))
+        if target is None:show_tcp(None);return
+        show_tcp('pending')
+        def work():
+            from .windows_inventory import find_processes
+            try:
+                # WoW writes its settings when it closes and would undo an earlier change.
+                while find_processes(target):
+                    if closing:return
+                    time.sleep(.5)
+                enable_tcp(target);result='done'
+            except (OSError,ValueError):result='failed'
+            events.put({'state':'tcp_changed','result':result})
+        threading.Thread(target=work,daemon=True).start()
+    tcp_button.configure(command=turn_on_tcp)
     def resize_card(event):
+        tcp_label.configure(wraplength=max(160,event.width-190))
         for label in (state_label,detail_label,result_label,notice_label):label.configure(wraplength=max(180,event.width-42))
     card.bind('<Configure>',resize_card)
     bar=ttk.Frame(panel);bar.pack(fill='x')
@@ -252,6 +304,8 @@ def start(*,smoke_test=False):
                     update_bar.pack(fill='x',pady=(18,0),before=card)
                     if detail.get()==UNSUPPORTED:detail.set(UNSUPPORTED_UPDATE)
                     continue
+                if state=='tcp_changed':
+                    show_tcp(event['result']);continue
                 if pending_root is not None and state!='finished':continue
                 phase=state
                 if state=='support_checked':
@@ -300,16 +354,20 @@ def start(*,smoke_test=False):
                     detail.set(UNSUPPORTED_UPDATE if update_version and event['message']==UNSUPPORTED else event['message'])
                 elif state=='saved':
                     state_label.configure(foreground=theme.TEXT)
-                    show_notice('');result_text.set(session_summary(event))
+                    confirm_tcp(event);show_notice('');result_text.set(session_summary(event))
                     status.set('Capture saved');detail.set('Your files are ready in Open captures.')
                 elif state=='incomplete':
                     state_label.configure(foreground=theme.DANGER)
-                    show_notice('');result_text.set(session_summary(event,update_version))
+                    offer_tcp();confirm_tcp(event);show_notice('');result_text.set(session_summary(event,update_version,tcp_help=not tcp_state))
                     status.set('Capture needs review');detail.set('Captured data and diagnostics are kept on this PC.')
                 elif state=='warning':
                     code=event.get('code')
+                    if code in ('world_tcp_not_selected','world_connection_uses_udp'):offer_tcp()
                     if code=='unsupported_build':show_notice(UNSUPPORTED_UPDATE if update_version else UNSUPPORTED)
-                    else:show_notice(WARNINGS.get(code,'Capture needs review.'))
+                    else:
+                        text=WARNINGS.get(code,'Capture needs review.')
+                        if code=='world_connection_uses_udp' and not tcp_state:text+=' '+WORLD_TCP
+                        show_notice(text)
                 elif state=='recovered':
                     result_text.set('Recovered '+str(event['files'])+' PKT '+('file' if event['files']==1 else 'files')+' from an interrupted session.')
                 elif state=='library_warning':
@@ -317,6 +375,8 @@ def start(*,smoke_test=False):
                 else:
                     state_label.configure(foreground=theme.TEXT)
                     if state in ('arming','network_wait'):show_notice('')
+                    if state=='waiting':offer_tcp()
+                    elif state=='recording' and tcp_state=='confirmed':show_tcp(None)
                     labels={'recovering':'Recovering an interrupted session…','unsupported':'This WoW build is not supported yet',
                             'arming':'Preparing network capture…','waiting':'Ready · waiting for WoW',
                             'awaiting_traffic':'WoW detected · waiting for game packets',
