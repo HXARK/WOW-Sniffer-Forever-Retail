@@ -20,6 +20,11 @@ SESSION = re.compile(r'\d{8}-\d{6}-[a-f0-9]{8}')
 # Known labels; unknown locations keep their numeric IDs.
 MAP_NAMES = {0: 'Eastern-Kingdoms', 1: 'Kalimdor', 2771: 'Voidstorm'}
 AREA_NAMES = {(1, 14): 'Durotar', (1, 1637): 'Orgrimmar'}
+# Per build: SMSG_INIT_WORLD_STATES, SMSG_LOGIN_VERIFY_WORLD, SMSG_NEW_WORLD.
+LOCATION_OPCODES = {
+    **dict.fromkeys((70575, 70688, 70783, 70961), (0x4501f0, 0x45002f, 0x45002b)),
+    71619: (0x4701f2, 0x47002f, 0x47002b),
+}
 
 
 def _regular(path):
@@ -68,6 +73,7 @@ def describe_capture(source):
             raise ValueError('unsupported_capture_container')
         build = struct.unpack_from('<I', header, 6)[0]
         started = struct.unpack_from('<I', header, 54)[0]
+        location_opcodes = LOCATION_OPCODES.get(build)
         offset, records = 66 + additional, 0
         while offset < before.st_size:
             if records >= MAX_PKT_RECORDS:
@@ -83,9 +89,10 @@ def describe_capture(source):
                 raise ValueError('invalid_capture_record')
             stream.seek(offset + 20 + extra)
             opcode = struct.unpack('<I', stream.read(4))[0]
-            if direction == 0x47534d53 and build in (70575, 70688, 70783, 70961):
+            if direction == 0x47534d53 and location_opcodes:
+                init_states, verify_world, new_world = location_opcodes
                 location = None
-                if opcode == 0x4501f0:  # SMSG_INIT_WORLD_STATES
+                if opcode == init_states:
                     if length - 4 < 16:
                         uncertain = True
                     else:
@@ -99,8 +106,8 @@ def describe_capture(source):
                                     areas.append((map_id, area))
                                 else:
                                     uncertain = True
-                elif opcode in (0x45002f, 0x45002b):  # LOGIN_VERIFY_WORLD / NEW_WORLD
-                    expected = 24 if opcode == 0x45002f else 56
+                elif opcode in (verify_world, new_world):
+                    expected = 24 if opcode == verify_world else 56
                     if length - 4 != expected:
                         uncertain = True
                     else:
